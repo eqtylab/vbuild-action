@@ -1,0 +1,15 @@
+name: 'VBuild Action'
+description: 'Capture build provenance with eqty-cli'
+inputs:
+  output:
+    description: 'Path to the build output (file or directory)'
+    required: true
+  signer_did:
+    description: 'The DID to use for signing statements'
+    required: true
+  create_did:
+    description: 'Name for a new DID to create (optional)'
+    required: false
+runs:
+  using: 'node20'
+  main: 'dist/index.js'
