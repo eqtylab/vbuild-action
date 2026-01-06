@@ -34,7 +34,7 @@ The action uploads a `vbuild-manifest` artifact containing the signed provenance
 ## Example workflow
 
 ```yaml
-name: Build with provenance
+name: Build
 
 on:
   push:
@@ -42,18 +42,18 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: my-vbuild-runner
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build project
-        run: npm ci && npm run build
-
-      - name: Generate VBuild provenance
-        uses: eqtylab/vbuild-action@v1
+      - name: Generate VBuild Provenance
+        uses: eqtylab/vbuild-action@v0.1.0
         with:
-          output: ./dist
-          signer_did: vbuild-signer
+          output: 'bin'
+          signer_did: 'vbuild-signer'
+
+      - name: Build
+        run: make
 ```
 
 ## Manifest metadata
