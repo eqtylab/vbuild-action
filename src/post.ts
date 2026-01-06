@@ -1,0 +1,110 @@
+import * as core from '@actions/core';
+import * as artifact from '@actions/artifact';
+import * as path from 'path';
+import * as fs from 'fs';
+import { createEqtyCliRunner, getGitHubContext } from './common';
+
+async function run(): Promise<void> {
+  try {
+    // Retrieve state from main step
+    const extractDir = core.getState('extractDir');
+    const inputCid = core.getState('inputCid');
+    const signerDid = core.getState('signerDid');
+
+    // Check if main step completed successfully
+    if (!extractDir || !inputCid || !signerDid) {
+      core.warning('Main step did not complete successfully. Skipping post step.');
+      return;
+    }
+
+    // Get output path input
+    const output = core.getInput('output', { required: true });
+
+    // Check if output exists
+    if (!fs.existsSync(output)) {
+      core.warning(`Build output not found at ${output}. Skipping post step.`);
+      return;
+    }
+
+    const squashfsPath = path.join(extractDir, 'squashfs-root');
+    const { repoOwner, repoName, repoRef, repoRev, ciWorkflow, ciJob } = getGitHubContext();
+
+    const eqtyCli = createEqtyCliRunner(squashfsPath);
+
+    // Set active DID (needed for signing in post step)
+    core.info(`Setting active DID: ${signerDid}`);
+    await eqtyCli(['did', 'set-active', signerDid]);
+
+    // Register build output
+    core.info(`Registering build output: ${output}`);
+    const outputCid = await eqtyCli(['cid', 'compute', output]);
+    await eqtyCli(['integrity', 'add-data-statement', '--data-cid', outputCid]);
+    const outputIsDir = fs.lstatSync(output).isDirectory();
+    const outputMetadata = {
+      name: 'Build Output',
+      assetType: outputIsDir ? 'Dataset' : 'File',
+    };
+    const outputMetadataFile = 'output-metadata.json';
+    fs.writeFileSync(outputMetadataFile, JSON.stringify(outputMetadata));
+    await eqtyCli([
+      'integrity',
+      'add-metadata-statement',
+      '--subject',
+      `urn:cid:${outputCid}`,
+      '--metadata',
+      outputMetadataFile,
+    ]);
+
+    // Create computation statement for build
+    core.info(`Creating computation statement with output: ${output}`);
+    const computeUrn = await eqtyCli([
+      'integrity',
+      'add-computation-statement',
+      '--input',
+      inputCid,
+      '--output',
+      outputCid,
+    ]);
+    const computationMetadata = {
+      name: 'VBuild',
+      description: `Build captured by vbuild-action`,
+      repoOwner,
+      repoName,
+      repoRef,
+      repoRev,
+      ciWorkflow,
+      ciJob,
+    };
+    const computationMetadataFile = 'computation-metadata.json';
+    fs.writeFileSync(computationMetadataFile, JSON.stringify(computationMetadata));
+    await eqtyCli([
+      'integrity',
+      'add-metadata-statement',
+      '--subject',
+      computeUrn,
+      '--metadata',
+      computationMetadataFile,
+    ]);
+
+    // Generate manifest
+    const manifestFile = 'vbuild-manifest.json';
+    core.info('Generating manifest...');
+    await eqtyCli(['manifest', 'generate', '--file', manifestFile]);
+
+    // Upload manifest as artifact
+    core.info('Uploading manifest artifact...');
+    const artifactClient = new artifact.DefaultArtifactClient();
+    await artifactClient.uploadArtifact('vbuild-manifest', [manifestFile], '.');
+    core.info('Manifest uploaded successfully.');
+
+    core.info('Post step completed. Output and computation registered successfully.');
+  } catch (error) {
+    if (error instanceof Error) {
+      core.setFailed(error.message);
+    } else {
+      core.setFailed('An unexpected error occurred');
+    }
+  }
+}
+
+run();

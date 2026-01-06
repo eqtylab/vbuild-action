@@ -2,31 +2,64 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Build Commands
+## Project Overview
+
+vbuild-action is a GitHub Action that captures build provenance using eqty-cli. It creates cryptographically signed manifests that attest to the relationship between source code and build outputs for software supply chain security.
+
+## Commands
 
 ```bash
-npm run build      # Bundle with @vercel/ncc to dist/index.js
-npm run format     # Format with Prettier
-npm run format:check  # Check formatting
+npm run build         # Bundle TypeScript with NCC into dist/main and dist/post
+npm run format        # Format code with Prettier
+npm run format:check  # Check formatting without modifying
 ```
 
-The build uses `@vercel/ncc` to bundle all dependencies into a single `dist/index.js` file. This is required for GitHub Actions since `node_modules` isn't available at runtime.
-
-**Important**: After any source changes, run `npm run build` and commit the updated `dist/` folder.
+No test suite is currently defined.
 
 ## Architecture
 
-This is a GitHub Action that captures build provenance using eqty-cli.
+The action uses a two-step GitHub Actions workflow pattern:
 
-**Entry point**: `src/index.ts` - Single file containing all action logic
+```
+Main Step (src/main.ts → dist/main/index.js)
+├── Extracts bundled eqty-cli AppImage to temp directory
+├── Initializes/creates DIDs (Decentralized Identifiers)
+├── Computes CID for repository input
+├── Registers input metadata
+└── Saves state for post step via core.saveState()
 
-**Key flow**:
-1. Extracts bundled `eqty-cli.AppImage` to a temp directory (not the repo, to avoid polluting CID computation)
-2. Runs eqty-cli via the bundled glibc dynamic linker (GitHub Actions doesn't support FUSE)
-3. Computes CIDs for repo input and build output
-4. Creates signed data/computation/metadata statements
-5. Generates manifest and uploads as artifact
+Post Step (src/post.ts → dist/post/index.js)
+├── Retrieves state from main step via core.getState()
+├── Computes CID for build outputs
+├── Registers output metadata
+├── Creates computation statements linking inputs to outputs
+├── Generates signed provenance manifest
+└── Uploads manifest as GitHub artifact
+```
 
-**AppImage execution**: The `runEqtyCli` function handles the complexity of running a Nix-built AppImage on GitHub Actions runners by using the bundled dynamic linker with library paths from the extracted nix store.
+**src/common.ts** contains shared utilities:
 
-**Hardcoded paths**: `GLIBC_STORE_PATH` and `EQTY_CLI_STORE_PATH` constants reference specific nix store paths - these must be updated when the AppImage is rebuilt.
+- `runEqtyCli()` - Executes eqty-cli using direct linker invocation (FUSE workaround)
+- `findLibPaths()` - Resolves library paths from extracted nix store
+- `createEqtyCliRunner()` - Wrapper with logging for eqty-cli commands
+- `getGitHubContext()` - Extracts GitHub Actions environment variables
+
+## Key Technical Details
+
+**AppImage FUSE Workaround**: GitHub Actions runners don't support FUSE or user namespaces. The code extracts the AppImage with `--appimage-extract` and invokes the binary directly using the bundled glibc's dynamic linker.
+
+**Hardcoded Nix Store Paths** (in common.ts):
+
+- GLIBC: `nix/store/8p33is69mjdw3bi1wmi8v2zpsxir8nwd-glibc-2.40-66`
+- EQTY_CLI: `nix/store/7bxbkmddjw7zm9346azvi7ry05c7qkbk-eqty-cli-0.0.0`
+
+**State Passing**: Main step saves `extractDir`, `inputCID`, and `signerDID` to GitHub Actions state for retrieval in the post step.
+
+## Action Configuration
+
+Entry points defined in action.yml:
+
+- Main: `dist/main/index.js`
+- Post: `dist/post/index.js`
+
+Inputs: `output` (required), `signer_did` (required), `create_did` (optional)

@@ -77979,7 +77979,132 @@ ZipStream.prototype.finalize = function() {
 
 /***/ }),
 
-/***/ 79407:
+/***/ 55026:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.EQTY_CLI_STORE_PATH = exports.GLIBC_STORE_PATH = void 0;
+exports.createEqtyCliRunner = createEqtyCliRunner;
+exports.getGitHubContext = getGitHubContext;
+const core = __importStar(__nccwpck_require__(37484));
+const exec = __importStar(__nccwpck_require__(95236));
+const path = __importStar(__nccwpck_require__(16928));
+const fs = __importStar(__nccwpck_require__(79896));
+// Paths within the extracted nix store
+// TODO: manage everything with app image better
+exports.GLIBC_STORE_PATH = 'nix/store/8p33is69mjdw3bi1wmi8v2zpsxir8nwd-glibc-2.40-66';
+exports.EQTY_CLI_STORE_PATH = 'nix/store/7bxbkmddjw7zm9346azvi7ry05c7qkbk-eqty-cli-0.0.0';
+/**
+ * Create a wrapper function for running eqty-cli commands with logging.
+ */
+function createEqtyCliRunner(squashfsPath) {
+    return async (args) => {
+        core.info(`Running: eqty-cli ${args.join(' ')}...`);
+        const output = await runEqtyCli(squashfsPath, args);
+        core.info(`done.`);
+        return output;
+    };
+}
+/**
+ * Get common environment variables from GitHub Actions.
+ */
+function getGitHubContext() {
+    return {
+        repoOwner: process.env.GITHUB_REPOSITORY?.split('/')[0] || 'unknown-owner',
+        repoName: process.env.GITHUB_REPOSITORY?.split('/')[1] || 'unknown-repo',
+        repoRef: process.env.GITHUB_REF || 'unknown-branch',
+        repoRev: process.env.GITHUB_SHA || 'unknown-commit',
+        ciWorkflow: process.env.GITHUB_WORKFLOW || 'unknown-workflow',
+        ciJob: process.env.GITHUB_JOB || 'unknown-job',
+    };
+}
+/**
+ * Run eqty-cli with the correct linker and library paths.
+ *
+ * AppImages normally use FUSE to mount themselves, but GitHub Actions runners
+ * don't support FUSE or user namespaces. We work around this by:
+ * 1. Extracting the AppImage using --appimage-extract
+ * 2. Running the binary directly using the bundled glibc's dynamic linker
+ *    with the library paths from the extracted nix store
+ */
+async function runEqtyCli(squashfsPath, args) {
+    const linkerPath = path.join(squashfsPath, exports.GLIBC_STORE_PATH, 'lib/ld-linux-x86-64.so.2');
+    const binaryPath = path.join(squashfsPath, exports.EQTY_CLI_STORE_PATH, 'bin/eqty-cli');
+    const nixStorePath = path.join(squashfsPath, 'nix/store');
+    const libPath = findLibPaths(nixStorePath);
+    const fullArgs = ['--library-path', libPath, binaryPath, ...args];
+    const result = await exec.getExecOutput(linkerPath, fullArgs);
+    if (result.exitCode !== 0) {
+        throw new Error(`eqty-cli exited with code ${result.exitCode}: ${result.stderr}`);
+    }
+    return result.stdout.trim();
+}
+/**
+ * Find all 'lib' directories in the nix store for library path resolution.
+ */
+function findLibPaths(nixStorePath) {
+    const libPaths = [];
+    function searchDir(dir) {
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        for (const entry of entries) {
+            if (entry.isDirectory()) {
+                const fullPath = path.join(dir, entry.name);
+                if (entry.name === 'lib') {
+                    libPaths.push(fullPath);
+                }
+                // Continue searching subdirectories
+                try {
+                    searchDir(fullPath);
+                }
+                catch {
+                    // Ignore permission errors
+                }
+            }
+        }
+    }
+    searchDir(nixStorePath);
+    return libPaths.join(':');
+}
+
+
+/***/ }),
+
+/***/ 86661:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -78019,123 +78144,34 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 const core = __importStar(__nccwpck_require__(37484));
-const exec = __importStar(__nccwpck_require__(95236));
 const artifact = __importStar(__nccwpck_require__(76846));
 const path = __importStar(__nccwpck_require__(16928));
 const fs = __importStar(__nccwpck_require__(79896));
-const os = __importStar(__nccwpck_require__(70857));
-// Paths within the extracted nix store
-// TODO: manage everything with app image better
-const GLIBC_STORE_PATH = 'nix/store/8p33is69mjdw3bi1wmi8v2zpsxir8nwd-glibc-2.40-66';
-const EQTY_CLI_STORE_PATH = 'nix/store/7bxbkmddjw7zm9346azvi7ry05c7qkbk-eqty-cli-0.0.0';
-/**
- * Find all 'lib' directories in the nix store for library path resolution.
- */
-function findLibPaths(nixStorePath) {
-    const libPaths = [];
-    function searchDir(dir) {
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
-            if (entry.isDirectory()) {
-                const fullPath = path.join(dir, entry.name);
-                if (entry.name === 'lib') {
-                    libPaths.push(fullPath);
-                }
-                // Continue searching subdirectories
-                try {
-                    searchDir(fullPath);
-                }
-                catch {
-                    // Ignore permission errors
-                }
-            }
-        }
-    }
-    searchDir(nixStorePath);
-    return libPaths.join(':');
-}
-/**
- * Run eqty-cli with the correct linker and library paths.
- *
- * AppImages normally use FUSE to mount themselves, but GitHub Actions runners
- * don't support FUSE or user namespaces. We work around this by:
- * 1. Extracting the AppImage using --appimage-extract
- * 2. Running the binary directly using the bundled glibc's dynamic linker
- *    with the library paths from the extracted nix store
- */
-async function runEqtyCli(squashfsPath, args) {
-    const linkerPath = path.join(squashfsPath, GLIBC_STORE_PATH, 'lib/ld-linux-x86-64.so.2');
-    const binaryPath = path.join(squashfsPath, EQTY_CLI_STORE_PATH, 'bin/eqty-cli');
-    const nixStorePath = path.join(squashfsPath, 'nix/store');
-    const libPath = findLibPaths(nixStorePath);
-    const fullArgs = ['--library-path', libPath, binaryPath, ...args];
-    const result = await exec.getExecOutput(linkerPath, fullArgs);
-    if (result.exitCode !== 0) {
-        throw new Error(`eqty-cli exited with code ${result.exitCode}: ${result.stderr}`);
-    }
-    return result.stdout.trim();
-}
+const common_1 = __nccwpck_require__(55026);
 async function run() {
     try {
-        const actionPath = path.resolve(__dirname, '..');
-        const appImagePath = path.join(actionPath, 'eqty-cli.AppImage');
-        const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eqty-cli-'));
-        const squashfsPath = path.join(extractDir, 'squashfs-root');
-        const repoOwner = process.env.GITHUB_REPOSITORY?.split('/')[0] || 'unknown-owner';
-        const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1] || 'unknown-repo';
-        const repoRef = process.env.GITHUB_REF || 'unknown-branch';
-        const repoRev = process.env.GITHUB_SHA || 'unknown-commit';
-        const ciWorkflow = process.env.GITHUB_WORKFLOW || 'unknown-workflow';
-        const ciJob = process.env.GITHUB_JOB || 'unknown-job';
-        // Get inputs
-        const output = core.getInput('output', { required: true });
-        const signerDid = core.getInput('signer_did', { required: true });
-        const createDid = core.getInput('create_did');
-        // Setup eqty-cli
-        core.info('Setting up eqty-cli...');
-        // Make AppImage executable
-        fs.chmodSync(appImagePath, '755');
-        // Extract AppImage to temp directory
-        core.info(`Extracting AppImage to ${extractDir}...`);
-        await exec.exec(appImagePath, ['--appimage-extract'], {
-            cwd: extractDir,
-        });
-        const eqtyCli = async (args) => {
-            core.info(`Running: eqty-cli ${args.join(' ')}...`);
-            const output = await runEqtyCli(squashfsPath, args);
-            core.info(`done.`);
-            return output;
-        };
-        // Create DID if specified
-        if (createDid) {
-            core.info(`Creating DID: ${createDid}`);
-            await eqtyCli(['did', 'add', 'new', '--type', 'secp256r1', createDid]);
+        // Retrieve state from main step
+        const extractDir = core.getState('extractDir');
+        const inputCid = core.getState('inputCid');
+        const signerDid = core.getState('signerDid');
+        // Check if main step completed successfully
+        if (!extractDir || !inputCid || !signerDid) {
+            core.warning('Main step did not complete successfully. Skipping post step.');
+            return;
         }
-        // Set active DID
+        // Get output path input
+        const output = core.getInput('output', { required: true });
+        // Check if output exists
+        if (!fs.existsSync(output)) {
+            core.warning(`Build output not found at ${output}. Skipping post step.`);
+            return;
+        }
+        const squashfsPath = path.join(extractDir, 'squashfs-root');
+        const { repoOwner, repoName, repoRef, repoRev, ciWorkflow, ciJob } = (0, common_1.getGitHubContext)();
+        const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath);
+        // Set active DID (needed for signing in post step)
         core.info(`Setting active DID: ${signerDid}`);
         await eqtyCli(['did', 'set-active', signerDid]);
-        // Register build input
-        core.info('Registering build input...');
-        const inputCid = await eqtyCli(['cid', 'compute', './']);
-        await eqtyCli(['integrity', 'add-data-statement', '--data-cid', inputCid]);
-        const inputMetadata = {
-            name: 'GitHub Repo',
-            assetType: 'Code',
-            repoOwner,
-            repoName,
-            repoRef,
-            repoRev,
-        };
-        const inputMetadataFile = 'input-metadata.json';
-        fs.writeFileSync(inputMetadataFile, JSON.stringify(inputMetadata));
-        await eqtyCli([
-            'integrity',
-            'add-metadata-statement',
-            '--subject',
-            `urn:cid:${inputCid}`,
-            '--metadata',
-            inputMetadataFile,
-        ]);
         // Register build output
         core.info(`Registering build output: ${output}`);
         const outputCid = await eqtyCli(['cid', 'compute', output]);
@@ -78194,6 +78230,7 @@ async function run() {
         const artifactClient = new artifact.DefaultArtifactClient();
         await artifactClient.uploadArtifact('vbuild-manifest', [manifestFile], '.');
         core.info('Manifest uploaded successfully.');
+        core.info('Post step completed. Output and computation registered successfully.');
     }
     catch (error) {
         if (error instanceof Error) {
@@ -129444,7 +129481,7 @@ module.exports = /*#__PURE__*/JSON.parse('{"name":"@actions/artifact","version":
 /******/ 	// startup
 /******/ 	// Load entry module and return exports
 /******/ 	// This entry module is referenced by other modules so it can't be inlined
-/******/ 	var __webpack_exports__ = __nccwpck_require__(79407);
+/******/ 	var __webpack_exports__ = __nccwpck_require__(86661);
 /******/ 	module.exports = __webpack_exports__;
 /******/ 	
 /******/ })()

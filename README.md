@@ -21,11 +21,11 @@ A GitHub Action for capturing build provenance using [eqty-cli](https://github.c
 
 ## Inputs
 
-| Input | Description | Required |
-|-------|-------------|----------|
-| `output` | Path to the build output (file or directory) | Yes |
-| `signer_did` | The DID to use for signing statements | Yes |
-| `create_did` | Name for a new DID to create (if not using an existing one) | No |
+| Input        | Description                                                 | Required |
+| ------------ | ----------------------------------------------------------- | -------- |
+| `output`     | Path to the build output (file or directory)                | Yes      |
+| `signer_did` | The DID to use for signing statements                       | Yes      |
+| `create_did` | Name for a new DID to create (if not using an existing one) | No       |
 
 ## Outputs
 
