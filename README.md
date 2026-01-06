@@ -1,19 +1,19 @@
 # vbuild-action
 
-A GitHub Action for capturing build provenance using [eqty-cli](https://github.com/eqty). This action creates a cryptographically signed manifest that attests to the relationship between your source code and build outputs.
+A GitHub Action for capturing build provenance using EQTY Lab's integrity suite. This action creates a manifest with hardware secured cryptographic attestations to the relationship between your source code and build outputs.
 
 ## What it does
 
 1. Computes a content identifier (CID) for your repository at the current commit
 2. Computes a CID for your build output (file or directory)
-3. Creates signed statements linking the input to the output
-4. Generates a manifest with full provenance metadata
+3. Creates signed integrity statements capturing provenance of your build
+4. Generates a manifest containing signed integrity statements and supporting blobs
 5. Uploads the manifest as a workflow artifact
 
 ## Usage
 
 ```yaml
-- uses: eqty/vbuild-action@v1
+- uses: eqtylab/vbuild-action@v0.1.0
   with:
     output: ./dist
     signer_did: vbuild-signer
