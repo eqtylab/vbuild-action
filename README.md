@@ -55,24 +55,3 @@ jobs:
       - name: Build
         run: make
 ```
-
-## Manifest metadata
-
-The generated manifest includes:
-
-- **Input metadata**: Repository owner, name, ref, and commit SHA
-- **Output metadata**: Asset type (File or Dataset based on whether output is a directory)
-- **Computation metadata**: Workflow name, job name, and repository information
-
-## Development
-
-```bash
-# Install dependencies
-npm install
-
-# Build the action
-npm run build
-
-# Format code
-npm run format
-```
