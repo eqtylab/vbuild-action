@@ -37,6 +37,20 @@ async function run(): Promise<void> {
       await eqtyCli(['did', 'add', 'new', '--type', 'secp256r1', createDid]);
     }
 
+    if (signerDid === 'vcomp-notary') {
+      core.info('Creating vcomp-notary DID...');
+      await eqtyCli([
+        'did',
+        'add',
+        'v-comp-notary',
+        '--url',
+        'http://127.0.0.1:8066',
+        '--type',
+        'secp256r1',
+        signerDid,
+      ]);
+    }
+
     // Set active DID
     core.info(`Setting active DID: ${signerDid}`);
     await eqtyCli(['did', 'set-active', signerDid]);
