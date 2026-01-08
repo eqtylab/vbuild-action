@@ -17,8 +17,9 @@ async function run(): Promise<void> {
       return;
     }
 
-    // Get output path input
+    // Get inputs
     const output = core.getInput('output', { required: true });
+    const artifactName = core.getInput('artifact_name') || 'vbuild-manifest';
 
     // Check if output exists
     if (!fs.existsSync(output)) {
@@ -94,7 +95,7 @@ async function run(): Promise<void> {
     // Upload manifest as artifact
     core.info('Uploading manifest artifact...');
     const artifactClient = new artifact.DefaultArtifactClient();
-    await artifactClient.uploadArtifact('vbuild-manifest', [manifestFile], '.');
+    await artifactClient.uploadArtifact(artifactName, [manifestFile], '.');
     core.info('Manifest uploaded successfully.');
 
     core.info('Post step completed. Output and computation registered successfully.');

@@ -10,6 +10,10 @@ inputs:
   create_did:
     description: 'Name for a new DID to create (optional)'
     required: false
+  artifact_name:
+    description: 'Name for the uploaded artifact'
+    required: false
+    default: 'vbuild-manifest'
 runs:
   using: 'node20'
   main: 'dist/main/index.js'

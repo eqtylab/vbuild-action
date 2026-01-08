@@ -78159,8 +78159,9 @@ async function run() {
             core.warning('Main step did not complete successfully. Skipping post step.');
             return;
         }
-        // Get output path input
+        // Get inputs
         const output = core.getInput('output', { required: true });
+        const artifactName = core.getInput('artifact_name') || 'vbuild-manifest';
         // Check if output exists
         if (!fs.existsSync(output)) {
             core.warning(`Build output not found at ${output}. Skipping post step.`);
@@ -78228,7 +78229,7 @@ async function run() {
         // Upload manifest as artifact
         core.info('Uploading manifest artifact...');
         const artifactClient = new artifact.DefaultArtifactClient();
-        await artifactClient.uploadArtifact('vbuild-manifest', [manifestFile], '.');
+        await artifactClient.uploadArtifact(artifactName, [manifestFile], '.');
         core.info('Manifest uploaded successfully.');
         core.info('Post step completed. Output and computation registered successfully.');
     }
