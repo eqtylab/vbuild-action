@@ -10,6 +10,9 @@ inputs:
   create_did:
     description: 'Name for a new DID to create (optional)'
     required: false
+  soft_key:
+    description: 'Hex-encoded secp256r1 private key (used when signer_did is "soft-key")'
+    required: false
   artifact_name:
     description: 'Name for the uploaded artifact'
     required: false

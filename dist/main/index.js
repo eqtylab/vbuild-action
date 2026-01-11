@@ -25850,6 +25850,21 @@ async function run() {
                 signerDid,
             ]);
         }
+        if (signerDid === 'soft-key') {
+            const softKey = core.getInput('soft_key', { required: true });
+            core.info('Importing soft-key DID from provided private key...');
+            await eqtyCli([
+                'did',
+                'add',
+                'import',
+                '--type',
+                'secp256r1',
+                '--format',
+                'hex',
+                'soft-key',
+                softKey,
+            ]);
+        }
         // Set active DID
         core.info(`Setting active DID: ${signerDid}`);
         await eqtyCli(['did', 'set-active', signerDid]);
