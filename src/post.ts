@@ -2,6 +2,7 @@ import * as core from '@actions/core';
 import * as artifact from '@actions/artifact';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as zlib from 'zlib';
 import { createEqtyCliRunner, getGitHubContext } from './common';
 
 async function run(): Promise<void> {
@@ -91,6 +92,20 @@ async function run(): Promise<void> {
     const manifestFile = 'vbuild-manifest.json';
     core.info('Generating manifest...');
     await eqtyCli(['manifest', 'generate', '--file', manifestFile]);
+
+    // Generate viewer URL with base64-url-encoded gzipped manifest
+    const manifestContent = fs.readFileSync(manifestFile);
+    const gzipped = zlib.gzipSync(manifestContent);
+    const base64Url = gzipped.toString('base64url');
+    const viewerUrl = `https://vbuild-viewer.vercel.app#manifest=${base64Url}`;
+
+    // Add link to workflow summary
+    await core.summary
+      .addHeading('VBuild Viewer', 3)
+      .addRaw('Copy the URL below and paste it in your browser:')
+      .addEOL()
+      .addCodeBlock(viewerUrl)
+      .write();
 
     // Upload manifest as artifact
     core.info('Uploading manifest artifact...');
