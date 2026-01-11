@@ -78147,6 +78147,7 @@ const core = __importStar(__nccwpck_require__(37484));
 const artifact = __importStar(__nccwpck_require__(76846));
 const path = __importStar(__nccwpck_require__(16928));
 const fs = __importStar(__nccwpck_require__(79896));
+const zlib = __importStar(__nccwpck_require__(43106));
 const common_1 = __nccwpck_require__(55026);
 async function run() {
     try {
@@ -78226,6 +78227,18 @@ async function run() {
         const manifestFile = 'vbuild-manifest.json';
         core.info('Generating manifest...');
         await eqtyCli(['manifest', 'generate', '--file', manifestFile]);
+        // Generate viewer URL with base64-url-encoded gzipped manifest
+        const manifestContent = fs.readFileSync(manifestFile);
+        const gzipped = zlib.gzipSync(manifestContent);
+        const base64Url = gzipped.toString('base64url');
+        const viewerUrl = `https://vbuild-viewer.vercel.app#manifest=${base64Url}`;
+        // Add link to workflow summary
+        await core.summary
+            .addHeading('VBuild Viewer', 3)
+            .addRaw('Copy the URL below and paste it in your browser:')
+            .addEOL()
+            .addCodeBlock(viewerUrl)
+            .write();
         // Upload manifest as artifact
         core.info('Uploading manifest artifact...');
         const artifactClient = new artifact.DefaultArtifactClient();
