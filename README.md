@@ -2,6 +2,8 @@
 
 A GitHub Action for capturing build provenance using EQTY Lab's integrity suite. This action creates a manifest with hardware secured cryptographic attestations to the relationship between your source code and build outputs.
 
+A collection of example workflows using this action is here: [github.com/eqtylab/vbuild-examples](https://github.com/eqtylab/vbuild-examples)
+
 ## What it does
 
 1. Computes a content identifier (CID) for your repository at the current commit
@@ -9,14 +11,15 @@ A GitHub Action for capturing build provenance using EQTY Lab's integrity suite.
 3. Creates signed integrity statements capturing provenance of your build
 4. Generates a manifest containing signed integrity statements and supporting blobs
 5. Uploads the manifest as a workflow artifact
+6. Provides a link for viewing the manifest in the VBuild viewer web app
 
 ## Usage
 
 ```yaml
-- uses: eqtylab/vbuild-action@v0.5.0
+- uses: eqtylab/vbuild-action@v0.6.0
   with:
-    output: ./dist
-    signer: vbuild-signer
+    output: dist
+    signer: vcomp-notary
 ```
 
 ## Inputs
@@ -24,13 +27,13 @@ A GitHub Action for capturing build provenance using EQTY Lab's integrity suite.
 | Input           | Description                                                                | Required |
 | --------------- | -------------------------------------------------------------------------- | -------- |
 | `output`        | Path to the build output (file or directory)                               | Yes      |
-| `signer`        | The DID to use for signing statements (see special values below)           | Yes      |
+| `signer`        | The DID to use for signing statements (see value options below)            | Yes      |
 | `soft-key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
 | `artifact-name` | Name for the uploaded artifact (default: `vbuild-manifest`)                | No       |
 
-### Special `signer` values
+### `signer` value options
 
-- `vcomp-notary`: Uses a remote V-Comp notary service at `http://127.0.0.1:8066`
+- `vcomp-notary`: Uses the VComp notary service built into the VComp runner
 - `soft-key`: Imports a DID from a hex-encoded private key provided via `soft-key` input
 
 ## Outputs
@@ -55,10 +58,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Setup VBuild Provenance
-        uses: eqtylab/vbuild-action@v0.5.0
+        uses: eqtylab/vbuild-action@v0.6.0
         with:
-          output: 'bin'
-          signer: 'vbuild-signer'
+          output: bin
+          signer: vcomp-notary
 
       - name: Build
         run: make
