@@ -7,10 +7,10 @@ inputs:
   signer:
     description: 'The DID to use for signing statements'
     required: true
-  soft_key:
+  soft-key:
     description: 'Hex-encoded secp256r1 private key (used when signer is "soft-key")'
     required: false
-  artifact_name:
+  artifact-name:
     description: 'Name for the uploaded artifact'
     required: false
     default: 'vbuild-manifest'

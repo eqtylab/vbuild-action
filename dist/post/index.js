@@ -78162,7 +78162,7 @@ async function run() {
         }
         // Get inputs
         const output = core.getInput('output', { required: true });
-        const artifactName = core.getInput('artifact_name') || 'vbuild-manifest';
+        const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
         // Check if output exists
         if (!fs.existsSync(output)) {
             core.warning(`Build output not found at ${output}. Skipping post step.`);

@@ -25,13 +25,13 @@ A GitHub Action for capturing build provenance using EQTY Lab's integrity suite.
 | --------------- | -------------------------------------------------------------------------- | -------- |
 | `output`        | Path to the build output (file or directory)                               | Yes      |
 | `signer`        | The DID to use for signing statements (see special values below)           | Yes      |
-| `soft_key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
-| `artifact_name` | Name for the uploaded artifact (default: `vbuild-manifest`)                | No       |
+| `soft-key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
+| `artifact-name` | Name for the uploaded artifact (default: `vbuild-manifest`)                | No       |
 
 ### Special `signer` values
 
 - `vcomp-notary`: Uses a remote V-Comp notary service at `http://127.0.0.1:8066`
-- `soft-key`: Imports a DID from a hex-encoded private key provided via `soft_key` input
+- `soft-key`: Imports a DID from a hex-encoded private key provided via `soft-key` input
 
 ## Outputs
 

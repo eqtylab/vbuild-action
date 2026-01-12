@@ -25845,7 +25845,7 @@ async function run() {
             ]);
         }
         if (signer === 'soft-key') {
-            const softKey = core.getInput('soft_key', { required: true });
+            const softKey = core.getInput('soft-key', { required: true });
             core.info('Importing soft-key DID from provided private key...');
             await eqtyCli([
                 'did',
