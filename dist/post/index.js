@@ -78154,15 +78154,15 @@ async function run() {
         // Retrieve state from main step
         const extractDir = core.getState('extractDir');
         const inputCid = core.getState('inputCid');
-        const signerDid = core.getState('signerDid');
+        const signer = core.getState('signer');
         // Check if main step completed successfully
-        if (!extractDir || !inputCid || !signerDid) {
+        if (!extractDir || !inputCid || !signer) {
             core.warning('Main step did not complete successfully. Skipping post step.');
             return;
         }
         // Get inputs
         const output = core.getInput('output', { required: true });
-        const artifactName = core.getInput('artifact_name') || 'vbuild-manifest';
+        const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
         // Check if output exists
         if (!fs.existsSync(output)) {
             core.warning(`Build output not found at ${output}. Skipping post step.`);
@@ -78172,8 +78172,8 @@ async function run() {
         const { repoOwner, repoName, repoRef, repoRev, ciWorkflow, ciJob } = (0, common_1.getGitHubContext)();
         const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath);
         // Set active DID (needed for signing in post step)
-        core.info(`Setting active DID: ${signerDid}`);
-        await eqtyCli(['did', 'set-active', signerDid]);
+        core.info(`Setting active DID: ${signer}`);
+        await eqtyCli(['did', 'set-active', signer]);
         // Register build output
         core.info(`Registering build output: ${output}`);
         const outputCid = await eqtyCli(['cid', 'compute', output]);

@@ -4,13 +4,13 @@ inputs:
   output:
     description: 'Path to the build output (file or directory)'
     required: true
-  signer_did:
+  signer:
     description: 'The DID to use for signing statements'
     required: true
-  soft_key:
-    description: 'Hex-encoded secp256r1 private key (used when signer_did is "soft-key")'
+  soft-key:
+    description: 'Hex-encoded secp256r1 private key (used when signer is "soft-key")'
     required: false
-  artifact_name:
+  artifact-name:
     description: 'Name for the uploaded artifact'
     required: false
     default: 'vbuild-manifest'

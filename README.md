@@ -13,23 +13,31 @@ A GitHub Action for capturing build provenance using EQTY Lab's integrity suite.
 ## Usage
 
 ```yaml
-- uses: eqtylab/vbuild-action@v0.1.0
+- uses: eqtylab/vbuild-action@v0.5.0
   with:
     output: ./dist
-    signer_did: vbuild-signer
+    signer: vbuild-signer
 ```
 
 ## Inputs
 
-| Input        | Description                                                 | Required |
-| ------------ | ----------------------------------------------------------- | -------- |
-| `output`     | Path to the build output (file or directory)                | Yes      |
-| `signer_did` | The DID to use for signing statements                       | Yes      |
-| `create_did` | Name for a new DID to create (if not using an existing one) | No       |
+| Input           | Description                                                                | Required |
+| --------------- | -------------------------------------------------------------------------- | -------- |
+| `output`        | Path to the build output (file or directory)                               | Yes      |
+| `signer`        | The DID to use for signing statements (see special values below)           | Yes      |
+| `soft-key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
+| `artifact-name` | Name for the uploaded artifact (default: `vbuild-manifest`)                | No       |
+
+### Special `signer` values
+
+- `vcomp-notary`: Uses a remote V-Comp notary service at `http://127.0.0.1:8066`
+- `soft-key`: Imports a DID from a hex-encoded private key provided via `soft-key` input
 
 ## Outputs
 
-The action uploads a `vbuild-manifest` artifact containing the signed provenance manifest (`vbuild-manifest.json`).
+The action uploads a workflow artifact (default name: `vbuild-manifest`) containing the signed provenance manifest (`vbuild-manifest.json`).
+
+A link to the VBuild Viewer is also added to the workflow summary, allowing you to visualize the manifest.
 
 ## Example workflow
 
@@ -46,12 +54,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Generate VBuild Provenance
-        uses: eqtylab/vbuild-action@v0.1.0
+      - name: Setup VBuild Provenance
+        uses: eqtylab/vbuild-action@v0.5.0
         with:
           output: 'bin'
-          signer_did: 'vbuild-signer'
+          signer: 'vbuild-signer'
 
       - name: Build
         run: make
 ```
+
+The action runs in two phases:
+1. **Main step**: Captures the repository state (input CID) before your build
+2. **Post step**: After all job steps complete, captures the build output and generates the manifest
