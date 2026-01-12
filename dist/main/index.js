@@ -25821,7 +25821,6 @@ async function run() {
         const { repoOwner, repoName, repoRef, repoRev } = (0, common_1.getGitHubContext)();
         // Get inputs
         const signerDid = core.getInput('signer_did', { required: true });
-        const createDid = core.getInput('create_did');
         // Setup eqty-cli
         core.info('Setting up eqty-cli...');
         // Make AppImage executable
@@ -25832,11 +25831,6 @@ async function run() {
             cwd: extractDir,
         });
         const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath);
-        // Create DID if specified
-        if (createDid) {
-            core.info(`Creating DID: ${createDid}`);
-            await eqtyCli(['did', 'add', 'new', '--type', 'secp256r1', createDid]);
-        }
         if (signerDid === 'vcomp-notary') {
             core.info('Creating vcomp-notary DID...');
             await eqtyCli([
