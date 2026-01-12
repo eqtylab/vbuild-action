@@ -10,10 +10,10 @@ async function run(): Promise<void> {
     // Retrieve state from main step
     const extractDir = core.getState('extractDir');
     const inputCid = core.getState('inputCid');
-    const signerDid = core.getState('signerDid');
+    const signer = core.getState('signer');
 
     // Check if main step completed successfully
-    if (!extractDir || !inputCid || !signerDid) {
+    if (!extractDir || !inputCid || !signer) {
       core.warning('Main step did not complete successfully. Skipping post step.');
       return;
     }
@@ -34,8 +34,8 @@ async function run(): Promise<void> {
     const eqtyCli = createEqtyCliRunner(squashfsPath);
 
     // Set active DID (needed for signing in post step)
-    core.info(`Setting active DID: ${signerDid}`);
-    await eqtyCli(['did', 'set-active', signerDid]);
+    core.info(`Setting active DID: ${signer}`);
+    await eqtyCli(['did', 'set-active', signer]);
 
     // Register build output
     core.info(`Registering build output: ${output}`);

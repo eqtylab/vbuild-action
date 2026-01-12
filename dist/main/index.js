@@ -25820,7 +25820,7 @@ async function run() {
         const squashfsPath = path.join(extractDir, 'squashfs-root');
         const { repoOwner, repoName, repoRef, repoRev } = (0, common_1.getGitHubContext)();
         // Get inputs
-        const signerDid = core.getInput('signer_did', { required: true });
+        const signer = core.getInput('signer', { required: true });
         // Setup eqty-cli
         core.info('Setting up eqty-cli...');
         // Make AppImage executable
@@ -25831,7 +25831,7 @@ async function run() {
             cwd: extractDir,
         });
         const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath);
-        if (signerDid === 'vcomp-notary') {
+        if (signer === 'vcomp-notary') {
             core.info('Creating vcomp-notary DID...');
             await eqtyCli([
                 'did',
@@ -25841,10 +25841,10 @@ async function run() {
                 'http://127.0.0.1:8066',
                 '--type',
                 'secp256r1',
-                signerDid,
+                signer,
             ]);
         }
-        if (signerDid === 'soft-key') {
+        if (signer === 'soft-key') {
             const softKey = core.getInput('soft_key', { required: true });
             core.info('Importing soft-key DID from provided private key...');
             await eqtyCli([
@@ -25860,8 +25860,8 @@ async function run() {
             ]);
         }
         // Set active DID
-        core.info(`Setting active DID: ${signerDid}`);
-        await eqtyCli(['did', 'set-active', signerDid]);
+        core.info(`Setting active DID: ${signer}`);
+        await eqtyCli(['did', 'set-active', signer]);
         // Register build input
         core.info('Registering build input...');
         const inputCid = await eqtyCli(['cid', 'compute', './']);
@@ -25887,7 +25887,7 @@ async function run() {
         // Save state for post step
         core.saveState('extractDir', extractDir);
         core.saveState('inputCid', inputCid);
-        core.saveState('signerDid', signerDid);
+        core.saveState('signer', signer);
         core.info('Main step completed. Input registered successfully.');
     }
     catch (error) {
