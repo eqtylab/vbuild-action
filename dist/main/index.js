@@ -25831,6 +25831,10 @@ async function run() {
             cwd: extractDir,
         });
         const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath);
+        // Include dot files and direcories when computing CID
+        await eqtyCli(['config', 'set', 'cid_ignore.include_hidden_files', 'true']);
+        // Ignore .git directory when computing CID
+        fs.writeFileSync(`${process.cwd()}/.cidignore`, '.git/\n.cidignore\n');
         if (signer === 'vcomp-notary') {
             core.info('Creating vcomp-notary DID...');
             await eqtyCli([
