@@ -4,6 +4,7 @@ import * as github from '@actions/github';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as zlib from 'zlib';
+import AdmZip from 'adm-zip';
 import { createEqtyCliRunner, getGitHubContext } from './common';
 
 async function run(): Promise<void> {
@@ -76,11 +77,22 @@ async function run(): Promise<void> {
             run_id: runId,
           });
 
-          // The response is a redirect URL or the logs data
-          // For zip archives, we need to handle the response appropriately
+          // The response is a zip archive containing log files
           const logsData = response.data as unknown as ArrayBuffer;
-          fs.writeFileSync(logsFile, Buffer.from(logsData));
-          core.info('Workflow logs downloaded successfully.');
+          const zipBuffer = Buffer.from(logsData);
+
+          // Extract and concatenate all log files from the zip
+          const zip = new AdmZip(zipBuffer);
+          const zipEntries = zip.getEntries();
+          let allLogs = '';
+          for (const entry of zipEntries) {
+            if (!entry.isDirectory) {
+              allLogs += `\n=== ${entry.entryName} ===\n`;
+              allLogs += entry.getData().toString('utf8');
+            }
+          }
+          fs.writeFileSync(logsFile, allLogs);
+          core.info('Workflow logs downloaded and extracted successfully.');
 
           // Compute CID for logs
           logsCid = await eqtyCli(['cid', 'compute', logsFile, '--store', 'true']);
