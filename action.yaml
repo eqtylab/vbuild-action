@@ -15,8 +15,9 @@ inputs:
     required: false
     default: 'vbuild-manifest'
   github-token:
-    description: 'GitHub token for fetching workflow logs (defaults to GITHUB_TOKEN)'
+    description: 'GitHub token for fetching workflow logs'
     required: false
+    default: ${{ github.token }}
 runs:
   using: 'node20'
   main: 'dist/main/index.js'
