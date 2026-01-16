@@ -83,7 +83,7 @@ async function run(): Promise<void> {
           core.info('Workflow logs downloaded successfully.');
 
           // Compute CID for logs
-          logsCid = await eqtyCli(['cid', 'compute', logsFile]);
+          logsCid = await eqtyCli(['cid', 'compute', logsFile, '--store', 'true']);
           await eqtyCli(['integrity', 'add-data-statement', '--data-cid', logsCid]);
 
           const logsMetadata = {
