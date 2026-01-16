@@ -78235,9 +78235,7 @@ async function run() {
         // Add link to workflow summary
         await core.summary
             .addHeading('VBuild Viewer', 3)
-            .addRaw('Copy the URL below and paste it in your browser:')
-            .addEOL()
-            .addCodeBlock(viewerUrl)
+            .addLink('View Build Manifest', viewerUrl)
             .write();
         // Upload manifest as artifact
         core.info('Uploading manifest artifact...');
