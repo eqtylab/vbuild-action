@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
 import * as artifact from '@actions/artifact';
+import * as github from '@actions/github';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as zlib from 'zlib';
@@ -57,15 +58,66 @@ async function run(): Promise<void> {
       outputMetadataFile,
     ]);
 
-    // Create computation statement for build
-    core.info(`Creating computation statement with output: ${output}`);
+    // Fetch workflow logs from GitHub API
+    core.info('Fetching workflow logs...');
+    const logsFile = 'workflow-logs.txt';
+    let logsCid: string | null = null;
+    try {
+      const token = core.getInput('github-token') || process.env.GITHUB_TOKEN;
+      if (token) {
+        const octokit = github.getOctokit(token);
+        const runId = parseInt(process.env.GITHUB_RUN_ID || '0', 10);
+        const [owner, repo] = (process.env.GITHUB_REPOSITORY || '').split('/');
+
+        if (runId && owner && repo) {
+          const response = await octokit.rest.actions.downloadWorkflowRunLogs({
+            owner,
+            repo,
+            run_id: runId,
+          });
+
+          // The response is a redirect URL or the logs data
+          // For zip archives, we need to handle the response appropriately
+          const logsData = response.data as unknown as ArrayBuffer;
+          fs.writeFileSync(logsFile, Buffer.from(logsData));
+          core.info('Workflow logs downloaded successfully.');
+
+          // Compute CID for logs
+          logsCid = await eqtyCli(['cid', 'compute', logsFile]);
+          await eqtyCli(['integrity', 'add-data-statement', '--data-cid', logsCid]);
+
+          const logsMetadata = {
+            name: 'Workflow Logs',
+            assetType: 'File',
+          };
+          const logsMetadataFile = 'logs-metadata.json';
+          fs.writeFileSync(logsMetadataFile, JSON.stringify(logsMetadata));
+          await eqtyCli([
+            'integrity',
+            'add-metadata-statement',
+            '--subject',
+            `urn:cid:${logsCid}`,
+            '--metadata',
+            logsMetadataFile,
+          ]);
+        }
+      } else {
+        core.warning('No GitHub token available. Skipping workflow logs capture.');
+      }
+    } catch (error) {
+      core.warning(`Failed to fetch workflow logs: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+
+    // Create computation statement for build (with logs CID if available)
+    const outputCids = logsCid ? `${outputCid},${logsCid}` : outputCid;
+    core.info(`Creating computation statement with outputs: ${outputCids}`);
     const computeUrn = await eqtyCli([
       'integrity',
       'add-computation-statement',
       '--input',
       inputCid,
       '--output',
-      outputCid,
+      outputCids,
     ]);
     const computationMetadata = {
       name: 'VBuild',
