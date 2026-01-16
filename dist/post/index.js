@@ -78235,7 +78235,7 @@ async function run() {
         // Add link to workflow summary
         await core.summary
             .addHeading('VBuild Viewer', 3)
-            .addLink('View Build Manifest', viewerUrl)
+            .addRaw(`<a href="${viewerUrl}" target="_blank" rel="noopener noreferrer">View Build Manifest</a>`)
             .write();
         // Upload manifest as artifact
         core.info('Uploading manifest artifact...');
