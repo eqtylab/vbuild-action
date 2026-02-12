@@ -131,6 +131,18 @@ async function run(): Promise<void> {
     core.info('Generating manifest...');
     await eqtyCli(['manifest', 'generate', '--file', manifestFile]);
 
+    // Add SLSA attestation blob to manifest
+    const tmpManifestFile = 'tmp-manifest.json';
+    fs.renameSync(manifestFile, tmpManifestFile);
+    await eqtyCli([
+      'manifest',
+      'add-stored-blob',
+      slsaDsseCid,
+      tmpManifestFile,
+      '--file',
+      manifestFile,
+    ]);
+
     // Generate viewer URL with base64-url-encoded gzipped manifest
     const manifestContent = fs.readFileSync(manifestFile);
     const gzipped = zlib.gzipSync(manifestContent);
