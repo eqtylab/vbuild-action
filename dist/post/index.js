@@ -78290,7 +78290,7 @@ async function run() {
             slsaDsseFile,
         ]);
         // Register SLSA attestation
-        const slsaDsseCid = await eqtyCli(['cid', 'compute', slsaDsseFile]);
+        const slsaDsseCid = await eqtyCli(['cid', 'compute', slsaDsseFile, '--store', 'true']);
         await eqtyCli(['integrity', 'add-data-statement', '--data-cid', slsaDsseCid]);
         const slsaAttestationMetadata = {
             name: 'SLSA Attestation',
