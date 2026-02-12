@@ -15,3 +15,41 @@ export declare function getGitHubContext(): {
     ciWorkflow: string;
     ciJob: string;
 };
+export interface DsseSlsaPredicate {
+    buildDefinition: {
+        buildType: string;
+        externalParameters: {
+            workflow: {
+                ref: string;
+                repository: string;
+                path: string;
+            };
+        };
+        internalParameters: {
+            github: {
+                event_name: string;
+                repository_id: string;
+                repository_owner_id: string;
+                runner_environment: string;
+            };
+        };
+        resolvedDependencies: Array<{
+            uri: string;
+            digest: {
+                gitCommit: string;
+            };
+        }>;
+    };
+    runDetails: {
+        builder: {
+            id: string;
+        };
+        metadata: {
+            invocationId: string;
+        };
+    };
+}
+/**
+ * Build the same SLSA v1.0 predicate JSON as generate-dsse-json.sh from env vars.
+ */
+export declare function createDsseSlsaPredicateFromEnv(env?: NodeJS.ProcessEnv): DsseSlsaPredicate;
