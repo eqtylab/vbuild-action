@@ -67,7 +67,7 @@ async function run(): Promise<void> {
       'sign',
       '--subject-name',
       'TODO',
-      'subject-cid',
+      '--subject-cid',
       outputCid,
       '--predicate-type',
       'https://slsa.dev/provenance/v1',
