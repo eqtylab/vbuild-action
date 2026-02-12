@@ -78021,6 +78021,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.EQTY_CLI_STORE_PATH = exports.GLIBC_STORE_PATH = void 0;
 exports.createEqtyCliRunner = createEqtyCliRunner;
 exports.getGitHubContext = getGitHubContext;
+exports.createDsseSlsaPredicateFromEnv = createDsseSlsaPredicateFromEnv;
 const core = __importStar(__nccwpck_require__(37484));
 const exec = __importStar(__nccwpck_require__(95236));
 const path = __importStar(__nccwpck_require__(16928));
@@ -78051,6 +78052,82 @@ function getGitHubContext() {
         repoRev: process.env.GITHUB_SHA || 'unknown-commit',
         ciWorkflow: process.env.GITHUB_WORKFLOW || 'unknown-workflow',
         ciJob: process.env.GITHUB_JOB || 'unknown-job',
+    };
+}
+function getRequiredEnv(name, env) {
+    const value = env[name];
+    if (!value) {
+        throw new Error(`${name} is required`);
+    }
+    return value;
+}
+function parseWorkflowPath(githubWorkflowRef, githubRepository) {
+    const repoPrefix = `${githubRepository}/`;
+    const workflowRefTail = githubWorkflowRef.startsWith(repoPrefix)
+        ? githubWorkflowRef.slice(repoPrefix.length)
+        : githubWorkflowRef;
+    const atIndex = workflowRefTail.lastIndexOf('@');
+    const workflowPath = atIndex >= 0 ? workflowRefTail.slice(0, atIndex) : workflowRefTail;
+    if (workflowPath === githubWorkflowRef || workflowPath.length === 0) {
+        throw new Error(`could not parse workflow path from GITHUB_WORKFLOW_REF=${githubWorkflowRef}`);
+    }
+    return workflowPath;
+}
+/**
+ * Build the same SLSA v1.0 predicate JSON as generate-dsse-json.sh from env vars.
+ */
+function createDsseSlsaPredicateFromEnv(env = process.env) {
+    const githubServerUrl = getRequiredEnv('GITHUB_SERVER_URL', env);
+    const githubRepository = getRequiredEnv('GITHUB_REPOSITORY', env);
+    const githubRef = getRequiredEnv('GITHUB_REF', env);
+    const githubSha = getRequiredEnv('GITHUB_SHA', env);
+    const githubEventName = getRequiredEnv('GITHUB_EVENT_NAME', env);
+    const githubRepositoryId = getRequiredEnv('GITHUB_REPOSITORY_ID', env);
+    const githubRepositoryOwnerId = getRequiredEnv('GITHUB_REPOSITORY_OWNER_ID', env);
+    const runnerEnvironment = getRequiredEnv('RUNNER_ENVIRONMENT', env);
+    const githubRunId = getRequiredEnv('GITHUB_RUN_ID', env);
+    const githubRunAttempt = getRequiredEnv('GITHUB_RUN_ATTEMPT', env);
+    const githubWorkflowRef = getRequiredEnv('GITHUB_WORKFLOW_REF', env);
+    const workflowPath = parseWorkflowPath(githubWorkflowRef, githubRepository);
+    const repositoryUrl = `${githubServerUrl}/${githubRepository}`;
+    const dependencyUri = `git+${repositoryUrl}@${githubRef}`;
+    const builderId = `${repositoryUrl}/${workflowPath}@${githubRef}`;
+    const invocationId = `${repositoryUrl}/actions/runs/${githubRunId}/attempts/${githubRunAttempt}`;
+    return {
+        buildDefinition: {
+            buildType: 'https://actions.github.io/buildtypes/workflow/v1',
+            externalParameters: {
+                workflow: {
+                    ref: githubRef,
+                    repository: repositoryUrl,
+                    path: workflowPath,
+                },
+            },
+            internalParameters: {
+                github: {
+                    event_name: githubEventName,
+                    repository_id: githubRepositoryId,
+                    repository_owner_id: githubRepositoryOwnerId,
+                    runner_environment: runnerEnvironment,
+                },
+            },
+            resolvedDependencies: [
+                {
+                    uri: dependencyUri,
+                    digest: {
+                        gitCommit: githubSha,
+                    },
+                },
+            ],
+        },
+        runDetails: {
+            builder: {
+                id: builderId,
+            },
+            metadata: {
+                invocationId,
+            },
+        },
     };
 }
 /**
@@ -78193,6 +78270,42 @@ async function run() {
             '--metadata',
             outputMetadataFile,
         ]);
+        // Create SLSA attestation
+        const slsaPredicate = (0, common_1.createDsseSlsaPredicateFromEnv)();
+        const slsaPredicateFile = 'slsa-predicate.json';
+        fs.writeFileSync(slsaPredicateFile, JSON.stringify(slsaPredicate));
+        const slsaDsseFile = 'slsa-attestation.json';
+        await eqtyCli([
+            'in-toto-attestation',
+            'sign',
+            '--subject-name',
+            'TODO',
+            'subject-cid',
+            outputCid,
+            '--predicate-type',
+            'https://slsa.dev/provenance/v1',
+            '--predicate',
+            slsaPredicateFile,
+            '--out',
+            slsaDsseFile,
+        ]);
+        // Register SLSA attestation
+        const slsaDsseCid = await eqtyCli(['cid', 'compute', slsaDsseFile]);
+        await eqtyCli(['integrity', 'add-data-statement', '--data-cid', slsaDsseCid]);
+        const slsaAttestationMetadata = {
+            name: 'SLSA Attestation',
+            assetType: 'Attestation',
+        };
+        const slsaAttestationMetadataFile = 'slsa-attestation-metadata.json';
+        fs.writeFileSync(slsaAttestationMetadataFile, JSON.stringify(slsaAttestationMetadata));
+        await eqtyCli([
+            'integrity',
+            'add-metadata-statement',
+            '--subject',
+            `urn:cid:${slsaDsseCid}`,
+            '--metadata',
+            slsaAttestationMetadataFile,
+        ]);
         // Create computation statement for build
         core.info(`Creating computation statement with output: ${output}`);
         const computeUrn = await eqtyCli([
@@ -78201,7 +78314,7 @@ async function run() {
             '--input',
             inputCid,
             '--output',
-            outputCid,
+            `${outputCid},${slsaDsseCid}`,
         ]);
         const computationMetadata = {
             name: 'VBuild',

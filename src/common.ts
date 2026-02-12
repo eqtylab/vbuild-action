@@ -41,6 +41,126 @@ export function getGitHubContext(): {
   };
 }
 
+export interface DsseSlsaPredicate {
+  buildDefinition: {
+    buildType: string;
+    externalParameters: {
+      workflow: {
+        ref: string;
+        repository: string;
+        path: string;
+      };
+    };
+    internalParameters: {
+      github: {
+        event_name: string;
+        repository_id: string;
+        repository_owner_id: string;
+        runner_environment: string;
+      };
+    };
+    resolvedDependencies: Array<{
+      uri: string;
+      digest: {
+        gitCommit: string;
+      };
+    }>;
+  };
+  runDetails: {
+    builder: {
+      id: string;
+    };
+    metadata: {
+      invocationId: string;
+    };
+  };
+}
+
+function getRequiredEnv(name: string, env: NodeJS.ProcessEnv): string {
+  const value = env[name];
+  if (!value) {
+    throw new Error(`${name} is required`);
+  }
+  return value;
+}
+
+function parseWorkflowPath(githubWorkflowRef: string, githubRepository: string): string {
+  const repoPrefix = `${githubRepository}/`;
+  const workflowRefTail = githubWorkflowRef.startsWith(repoPrefix)
+    ? githubWorkflowRef.slice(repoPrefix.length)
+    : githubWorkflowRef;
+  const atIndex = workflowRefTail.lastIndexOf('@');
+  const workflowPath = atIndex >= 0 ? workflowRefTail.slice(0, atIndex) : workflowRefTail;
+
+  if (workflowPath === githubWorkflowRef || workflowPath.length === 0) {
+    throw new Error(`could not parse workflow path from GITHUB_WORKFLOW_REF=${githubWorkflowRef}`);
+  }
+
+  return workflowPath;
+}
+
+/**
+ * Build the same SLSA v1.0 predicate JSON as generate-dsse-json.sh from env vars.
+ */
+export function createDsseSlsaPredicateFromEnv(
+  env: NodeJS.ProcessEnv = process.env
+): DsseSlsaPredicate {
+  const githubServerUrl = getRequiredEnv('GITHUB_SERVER_URL', env);
+  const githubRepository = getRequiredEnv('GITHUB_REPOSITORY', env);
+  const githubRef = getRequiredEnv('GITHUB_REF', env);
+  const githubSha = getRequiredEnv('GITHUB_SHA', env);
+  const githubEventName = getRequiredEnv('GITHUB_EVENT_NAME', env);
+  const githubRepositoryId = getRequiredEnv('GITHUB_REPOSITORY_ID', env);
+  const githubRepositoryOwnerId = getRequiredEnv('GITHUB_REPOSITORY_OWNER_ID', env);
+  const runnerEnvironment = getRequiredEnv('RUNNER_ENVIRONMENT', env);
+  const githubRunId = getRequiredEnv('GITHUB_RUN_ID', env);
+  const githubRunAttempt = getRequiredEnv('GITHUB_RUN_ATTEMPT', env);
+  const githubWorkflowRef = getRequiredEnv('GITHUB_WORKFLOW_REF', env);
+
+  const workflowPath = parseWorkflowPath(githubWorkflowRef, githubRepository);
+  const repositoryUrl = `${githubServerUrl}/${githubRepository}`;
+  const dependencyUri = `git+${repositoryUrl}@${githubRef}`;
+  const builderId = `${repositoryUrl}/${workflowPath}@${githubRef}`;
+  const invocationId = `${repositoryUrl}/actions/runs/${githubRunId}/attempts/${githubRunAttempt}`;
+
+  return {
+    buildDefinition: {
+      buildType: 'https://actions.github.io/buildtypes/workflow/v1',
+      externalParameters: {
+        workflow: {
+          ref: githubRef,
+          repository: repositoryUrl,
+          path: workflowPath,
+        },
+      },
+      internalParameters: {
+        github: {
+          event_name: githubEventName,
+          repository_id: githubRepositoryId,
+          repository_owner_id: githubRepositoryOwnerId,
+          runner_environment: runnerEnvironment,
+        },
+      },
+      resolvedDependencies: [
+        {
+          uri: dependencyUri,
+          digest: {
+            gitCommit: githubSha,
+          },
+        },
+      ],
+    },
+    runDetails: {
+      builder: {
+        id: builderId,
+      },
+      metadata: {
+        invocationId,
+      },
+    },
+  };
+}
+
 /**
  * Run eqty-cli with the correct linker and library paths.
  *

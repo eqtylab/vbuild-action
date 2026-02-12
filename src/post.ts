@@ -3,7 +3,7 @@ import * as artifact from '@actions/artifact';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as zlib from 'zlib';
-import { createEqtyCliRunner, getGitHubContext } from './common';
+import { createDsseSlsaPredicateFromEnv, createEqtyCliRunner, getGitHubContext } from './common';
 
 async function run(): Promise<void> {
   try {
@@ -57,6 +57,44 @@ async function run(): Promise<void> {
       outputMetadataFile,
     ]);
 
+    // Create SLSA attestation
+    const slsaPredicate = createDsseSlsaPredicateFromEnv();
+    const slsaPredicateFile = 'slsa-predicate.json';
+    fs.writeFileSync(slsaPredicateFile, JSON.stringify(slsaPredicate));
+    const slsaDsseFile = 'slsa-attestation.json';
+    await eqtyCli([
+      'in-toto-attestation',
+      'sign',
+      '--subject-name',
+      'TODO',
+      'subject-cid',
+      outputCid,
+      '--predicate-type',
+      'https://slsa.dev/provenance/v1',
+      '--predicate',
+      slsaPredicateFile,
+      '--out',
+      slsaDsseFile,
+    ]);
+
+    // Register SLSA attestation
+    const slsaDsseCid = await eqtyCli(['cid', 'compute', slsaDsseFile]);
+    await eqtyCli(['integrity', 'add-data-statement', '--data-cid', slsaDsseCid]);
+    const slsaAttestationMetadata = {
+      name: 'SLSA Attestation',
+      assetType: 'Attestation',
+    };
+    const slsaAttestationMetadataFile = 'slsa-attestation-metadata.json';
+    fs.writeFileSync(slsaAttestationMetadataFile, JSON.stringify(slsaAttestationMetadata));
+    await eqtyCli([
+      'integrity',
+      'add-metadata-statement',
+      '--subject',
+      `urn:cid:${slsaDsseCid}`,
+      '--metadata',
+      slsaAttestationMetadataFile,
+    ]);
+
     // Create computation statement for build
     core.info(`Creating computation statement with output: ${output}`);
     const computeUrn = await eqtyCli([
@@ -65,7 +103,7 @@ async function run(): Promise<void> {
       '--input',
       inputCid,
       '--output',
-      outputCid,
+      `${outputCid},${slsaDsseCid}`,
     ]);
     const computationMetadata = {
       name: 'VBuild',
