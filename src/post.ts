@@ -29,7 +29,17 @@ async function run(): Promise<void> {
     }
 
     const squashfsPath = path.join(extractDir, 'squashfs-root');
-    const { repoOwner, repoName, repoRef, repoRev, ciWorkflow, ciJob } = getGitHubContext();
+    const {
+      repoOwner,
+      repoName,
+      repoRef,
+      repoRev,
+      ciWorkflow,
+      ciJob,
+      githubRunId,
+      githubRunAttempt,
+      ciRunUrl,
+    } = getGitHubContext();
 
     const eqtyCli = createEqtyCliRunner(squashfsPath);
 
@@ -66,7 +76,7 @@ async function run(): Promise<void> {
       'in-toto-attestation',
       'sign',
       '--subject-name',
-      'TODO',
+      'build_output',
       '--subject-cid',
       outputCid,
       '--predicate-type',
@@ -114,6 +124,9 @@ async function run(): Promise<void> {
       repoRev,
       ciWorkflow,
       ciJob,
+      githubRunId,
+      githubRunAttempt,
+      ciRunUrl,
     };
     const computationMetadataFile = 'computation-metadata.json';
     fs.writeFileSync(computationMetadataFile, JSON.stringify(computationMetadata));
