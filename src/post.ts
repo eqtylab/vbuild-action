@@ -3,6 +3,7 @@ import * as artifact from '@actions/artifact';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as zlib from 'zlib';
+import { sign as sigstoreSign } from 'sigstore';
 import { createDsseSlsaPredicateFromEnv, createEqtyCliRunner, getGitHubContext } from './common';
 
 async function run(): Promise<void> {
@@ -77,6 +78,22 @@ async function run(): Promise<void> {
       slsaDsseFile,
     ]);
 
+    // Sign and register SLSA DSSE with Sigstore/Rekor
+    const hasGitHubOidcEnv =
+      Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL) &&
+      Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+    if (!hasGitHubOidcEnv && !process.env.SIGSTORE_ID_TOKEN) {
+      throw new Error(
+        'Sigstore signing requires OIDC token access. Ensure the workflow job grants `id-token: write`.'
+      );
+    }
+
+    core.info('Signing SLSA DSSE with Sigstore and uploading to Rekor...');
+    const sigstoreBundleFile = 'sigstore-bundle.json';
+    const slsaDsseBytes = fs.readFileSync(slsaDsseFile);
+    const sigstoreBundle = await sigstoreSign(slsaDsseBytes, { tlogUpload: true });
+    fs.writeFileSync(sigstoreBundleFile, JSON.stringify(sigstoreBundle, null, 2));
+
     // Register SLSA attestation
     const slsaDsseCid = await eqtyCli(['cid', 'compute', slsaDsseFile, '--store', 'true']);
     await eqtyCli(['integrity', 'add-data-statement', '--data-cid', slsaDsseCid]);
@@ -95,6 +112,30 @@ async function run(): Promise<void> {
       slsaAttestationMetadataFile,
     ]);
 
+    // Register Sigstore bundle
+    const sigstoreBundleCid = await eqtyCli([
+      'cid',
+      'compute',
+      sigstoreBundleFile,
+      '--store',
+      'true',
+    ]);
+    await eqtyCli(['integrity', 'add-data-statement', '--data-cid', sigstoreBundleCid]);
+    const sigstoreBundleMetadata = {
+      name: 'Sigstore Bundle',
+      assetType: 'Attestation',
+    };
+    const sigstoreBundleMetadataFile = 'sigstore-bundle-metadata.json';
+    fs.writeFileSync(sigstoreBundleMetadataFile, JSON.stringify(sigstoreBundleMetadata));
+    await eqtyCli([
+      'integrity',
+      'add-metadata-statement',
+      '--subject',
+      `urn:cid:${sigstoreBundleCid}`,
+      '--metadata',
+      sigstoreBundleMetadataFile,
+    ]);
+
     // Create computation statement for build
     core.info(`Creating computation statement with output: ${output}`);
     const computeUrn = await eqtyCli([
@@ -103,7 +144,7 @@ async function run(): Promise<void> {
       '--input',
       inputCid,
       '--output',
-      `${outputCid},${slsaDsseCid}`,
+      `${outputCid},${slsaDsseCid},${sigstoreBundleCid}`,
     ]);
     const computationMetadata = {
       name: 'VBuild',
@@ -142,6 +183,19 @@ async function run(): Promise<void> {
       '--file',
       manifestFile,
     ]);
+    fs.unlinkSync(tmpManifestFile);
+
+    const tmpManifestFileWithSigstoreBundle = 'tmp-manifest-with-sigstore-bundle.json';
+    fs.renameSync(manifestFile, tmpManifestFileWithSigstoreBundle);
+    await eqtyCli([
+      'manifest',
+      'add-stored-blob',
+      sigstoreBundleCid,
+      tmpManifestFileWithSigstoreBundle,
+      '--file',
+      manifestFile,
+    ]);
+    fs.unlinkSync(tmpManifestFileWithSigstoreBundle);
 
     // Generate viewer URL with base64-url-encoded gzipped manifest
     const manifestContent = fs.readFileSync(manifestFile);
