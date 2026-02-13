@@ -11,7 +11,8 @@ A collection of example workflows using this action is here: [github.com/eqtylab
 3. Creates signed integrity statements capturing provenance of your build
 4. Generates a manifest containing signed integrity statements and supporting blobs
 5. Uploads the manifest as a workflow artifact
-6. Provides a link for viewing the manifest in the VBuild viewer web app
+6. Optionally creates a SLSA DSSE attestation and (optionally) signs it with Sigstore/Rekor
+7. Provides a link for viewing the manifest in the VBuild viewer web app
 
 ## Usage
 
@@ -30,6 +31,8 @@ A collection of example workflows using this action is here: [github.com/eqtylab
 | `signer`        | The DID to use for signing statements (see value options below)            | Yes      |
 | `soft-key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
 | `artifact-name` | Name for the uploaded artifact (default: `vbuild-manifest`)                | No       |
+| `slsa-provenance` | Create a SLSA provenance DSSE attestation (default: `false`)    | No       |
+| `sigstore`      | Sign/register a Sigstore bundle for the SLSA DSSE (default: `false`; requires `slsa-provenance: true`) | No       |
 
 ### `signer` value options
 
@@ -38,7 +41,9 @@ A collection of example workflows using this action is here: [github.com/eqtylab
 
 ## Outputs
 
-The action uploads a workflow artifact (default name: `vbuild-manifest`) containing the signed provenance manifest (`vbuild-manifest.json`).
+The action uploads one workflow artifact:
+
+- A manifest artifact (default name: `vbuild-manifest`) containing `vbuild-manifest.json`
 
 A link to the VBuild Viewer is also added to the workflow summary, allowing you to visualize the manifest.
 
@@ -54,6 +59,8 @@ on:
 jobs:
   build:
     runs-on: my-vbuild-runner
+    permissions:
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -70,3 +77,18 @@ jobs:
 The action runs in two phases:
 1. **Main step**: Captures the repository state (input CID) before your build
 2. **Post step**: After all job steps complete, captures the build output and generates the manifest
+
+## Required permissions
+
+If `sigstore: true`, your job must include:
+
+```yaml
+permissions:
+  id-token: write
+```
+
+## Artifact outputs
+
+The action uploads:
+
+- Manifest artifact: `<artifact-name>` (default: `vbuild-manifest`) containing `vbuild-manifest.json`

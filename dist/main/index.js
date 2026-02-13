@@ -25912,6 +25912,11 @@ async function run() {
         const { repoOwner, repoName, repoRef, repoRev } = (0, common_1.getGitHubContext)();
         // Get inputs
         const signer = core.getInput('signer', { required: true });
+        const slsaProvenance = core.getBooleanInput('slsa-provenance');
+        const sigstore = core.getBooleanInput('sigstore');
+        if (sigstore && !slsaProvenance) {
+            throw new Error('Input `sigstore` requires `slsa-provenance` to be true.');
+        }
         // Setup eqty-cli
         core.info('Setting up eqty-cli...');
         // Make AppImage executable
