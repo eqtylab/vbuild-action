@@ -30,14 +30,34 @@ export function getGitHubContext(): {
   repoRev: string;
   ciWorkflow: string;
   ciJob: string;
+  githubRunId: string;
+  githubRunAttempt: string;
+  repoUrl: string;
+  ciRunUrl: string;
 } {
+  const repoOwner = process.env.GITHUB_REPOSITORY?.split('/')[0] || 'unknown-owner';
+  const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1] || 'unknown-repo';
+  const repoRef = process.env.GITHUB_REF || 'unknown-branch';
+  const repoRev = process.env.GITHUB_SHA || 'unknown-sha';
+  const ciWorkflow = process.env.GITHUB_WORKFLOW || 'unknown-workflow';
+  const ciJob = process.env.GITHUB_JOB || 'unknown-job';
+  const githubRunId = process.env.GITHUB_RUN_ID || 'unknown-run-id';
+  const githubRunAttempt = process.env.GITHUB_RUN_ATTEMPT || 'unknown-run-attempt';
+
+  const repoUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}`;
+  const ciRunUrl = `${repoUrl}/actions/runs/${githubRunId}/attempts/${githubRunAttempt}`;
+
   return {
-    repoOwner: process.env.GITHUB_REPOSITORY?.split('/')[0] || 'unknown-owner',
-    repoName: process.env.GITHUB_REPOSITORY?.split('/')[1] || 'unknown-repo',
-    repoRef: process.env.GITHUB_REF || 'unknown-branch',
-    repoRev: process.env.GITHUB_SHA || 'unknown-commit',
-    ciWorkflow: process.env.GITHUB_WORKFLOW || 'unknown-workflow',
-    ciJob: process.env.GITHUB_JOB || 'unknown-job',
+    repoOwner,
+    repoName,
+    repoRef,
+    repoRev,
+    ciWorkflow,
+    ciJob,
+    githubRunId,
+    githubRunAttempt,
+    repoUrl,
+    ciRunUrl,
   };
 }
 
