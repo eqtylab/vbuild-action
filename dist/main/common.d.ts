@@ -14,6 +14,10 @@ export declare function getGitHubContext(): {
     repoRev: string;
     ciWorkflow: string;
     ciJob: string;
+    githubRunId: string;
+    githubRunAttempt: string;
+    repoUrl: string;
+    ciRunUrl: string;
 };
 export interface DsseSlsaPredicate {
     buildDefinition: {
