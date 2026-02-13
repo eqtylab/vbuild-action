@@ -111011,6 +111011,11 @@ async function run() {
         // Get inputs
         const output = core.getInput('output', { required: true });
         const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
+        const slsaProvenance = core.getBooleanInput('slsa-provenance');
+        const sigstore = core.getBooleanInput('sigstore');
+        if (sigstore && !slsaProvenance) {
+            throw new Error('Input `sigstore` requires `slsa-provenance` to be true.');
+        }
         // Check if output exists
         if (!fs.existsSync(output)) {
             core.warning(`Build output not found at ${output}. Skipping post step.`);
@@ -111041,76 +111046,88 @@ async function run() {
             '--metadata',
             outputMetadataFile,
         ]);
-        // Create SLSA attestation
-        const slsaPredicate = (0, common_1.createDsseSlsaPredicateFromEnv)();
-        const slsaPredicateFile = 'slsa-predicate.json';
-        fs.writeFileSync(slsaPredicateFile, JSON.stringify(slsaPredicate));
-        const slsaDsseFile = 'slsa-attestation.json';
-        await eqtyCli([
-            'in-toto-attestation',
-            'sign',
-            '--subject-name',
-            'TODO',
-            '--subject-cid',
-            outputCid,
-            '--predicate-type',
-            'https://slsa.dev/provenance/v1',
-            '--predicate',
-            slsaPredicateFile,
-            '--out',
-            slsaDsseFile,
-        ]);
-        // Sign and register SLSA DSSE with Sigstore/Rekor
-        const hasGitHubOidcEnv = Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL) &&
-            Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
-        if (!hasGitHubOidcEnv && !process.env.SIGSTORE_ID_TOKEN) {
-            throw new Error('Sigstore signing requires OIDC token access. Ensure the workflow job grants `id-token: write`.');
+        let slsaDsseCid;
+        let sigstoreBundleCid;
+        if (slsaProvenance) {
+            // Create SLSA attestation
+            const slsaPredicate = (0, common_1.createDsseSlsaPredicateFromEnv)();
+            const slsaPredicateFile = 'slsa-predicate.json';
+            fs.writeFileSync(slsaPredicateFile, JSON.stringify(slsaPredicate));
+            const slsaDsseFile = 'slsa-attestation.json';
+            await eqtyCli([
+                'in-toto-attestation',
+                'sign',
+                '--subject-name',
+                'TODO',
+                '--subject-cid',
+                outputCid,
+                '--predicate-type',
+                'https://slsa.dev/provenance/v1',
+                '--predicate',
+                slsaPredicateFile,
+                '--out',
+                slsaDsseFile,
+            ]);
+            // Register SLSA attestation
+            slsaDsseCid = await eqtyCli(['cid', 'compute', slsaDsseFile, '--store', 'true']);
+            await eqtyCli(['integrity', 'add-data-statement', '--data-cid', slsaDsseCid]);
+            const slsaAttestationMetadata = {
+                name: 'SLSA Attestation',
+                assetType: 'Attestation',
+            };
+            const slsaAttestationMetadataFile = 'slsa-attestation-metadata.json';
+            fs.writeFileSync(slsaAttestationMetadataFile, JSON.stringify(slsaAttestationMetadata));
+            await eqtyCli([
+                'integrity',
+                'add-metadata-statement',
+                '--subject',
+                `urn:cid:${slsaDsseCid}`,
+                '--metadata',
+                slsaAttestationMetadataFile,
+            ]);
+            if (sigstore) {
+                // Sign and register SLSA DSSE with Sigstore/Rekor
+                const hasGitHubOidcEnv = Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL) &&
+                    Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+                if (!hasGitHubOidcEnv && !process.env.SIGSTORE_ID_TOKEN) {
+                    throw new Error('Sigstore signing requires OIDC token access. Ensure the workflow job grants `id-token: write`.');
+                }
+                core.info('Signing SLSA DSSE with Sigstore and uploading to Rekor...');
+                const sigstoreBundleFile = 'sigstore-bundle.json';
+                const slsaDsseBytes = fs.readFileSync(slsaDsseFile);
+                const sigstoreBundle = await (0, sigstore_1.sign)(slsaDsseBytes, { tlogUpload: true });
+                fs.writeFileSync(sigstoreBundleFile, JSON.stringify(sigstoreBundle, null, 2));
+                // Register Sigstore bundle
+                sigstoreBundleCid = await eqtyCli([
+                    'cid',
+                    'compute',
+                    sigstoreBundleFile,
+                    '--store',
+                    'true',
+                ]);
+                await eqtyCli(['integrity', 'add-data-statement', '--data-cid', sigstoreBundleCid]);
+                const sigstoreBundleMetadata = {
+                    name: 'Sigstore Bundle',
+                    assetType: 'Attestation',
+                };
+                const sigstoreBundleMetadataFile = 'sigstore-bundle-metadata.json';
+                fs.writeFileSync(sigstoreBundleMetadataFile, JSON.stringify(sigstoreBundleMetadata));
+                await eqtyCli([
+                    'integrity',
+                    'add-metadata-statement',
+                    '--subject',
+                    `urn:cid:${sigstoreBundleCid}`,
+                    '--metadata',
+                    sigstoreBundleMetadataFile,
+                ]);
+            }
+            else {
+                core.info('Skipping Sigstore bundle creation and registration.');
+            }
         }
-        core.info('Signing SLSA DSSE with Sigstore and uploading to Rekor...');
-        const sigstoreBundleFile = 'sigstore-bundle.json';
-        const slsaDsseBytes = fs.readFileSync(slsaDsseFile);
-        const sigstoreBundle = await (0, sigstore_1.sign)(slsaDsseBytes, { tlogUpload: true });
-        fs.writeFileSync(sigstoreBundleFile, JSON.stringify(sigstoreBundle, null, 2));
-        // Register SLSA attestation
-        const slsaDsseCid = await eqtyCli(['cid', 'compute', slsaDsseFile, '--store', 'true']);
-        await eqtyCli(['integrity', 'add-data-statement', '--data-cid', slsaDsseCid]);
-        const slsaAttestationMetadata = {
-            name: 'SLSA Attestation',
-            assetType: 'Attestation',
-        };
-        const slsaAttestationMetadataFile = 'slsa-attestation-metadata.json';
-        fs.writeFileSync(slsaAttestationMetadataFile, JSON.stringify(slsaAttestationMetadata));
-        await eqtyCli([
-            'integrity',
-            'add-metadata-statement',
-            '--subject',
-            `urn:cid:${slsaDsseCid}`,
-            '--metadata',
-            slsaAttestationMetadataFile,
-        ]);
-        // Register Sigstore bundle
-        const sigstoreBundleCid = await eqtyCli([
-            'cid',
-            'compute',
-            sigstoreBundleFile,
-            '--store',
-            'true',
-        ]);
-        await eqtyCli(['integrity', 'add-data-statement', '--data-cid', sigstoreBundleCid]);
-        const sigstoreBundleMetadata = {
-            name: 'Sigstore Bundle',
-            assetType: 'Attestation',
-        };
-        const sigstoreBundleMetadataFile = 'sigstore-bundle-metadata.json';
-        fs.writeFileSync(sigstoreBundleMetadataFile, JSON.stringify(sigstoreBundleMetadata));
-        await eqtyCli([
-            'integrity',
-            'add-metadata-statement',
-            '--subject',
-            `urn:cid:${sigstoreBundleCid}`,
-            '--metadata',
-            sigstoreBundleMetadataFile,
-        ]);
+        else {
+            core.info('Skipping SLSA provenance DSSE creation and registration.');
+        }
         // Create computation statement for build
         core.info(`Creating computation statement with output: ${output}`);
         const computeUrn = await eqtyCli([
@@ -111119,7 +111136,9 @@ async function run() {
             '--input',
             inputCid,
             '--output',
-            `${outputCid},${slsaDsseCid},${sigstoreBundleCid}`,
+            [outputCid, slsaDsseCid, sigstoreBundleCid]
+                .filter((cid) => Boolean(cid))
+                .join(','),
         ]);
         const computationMetadata = {
             name: 'VBuild',
@@ -111145,29 +111164,32 @@ async function run() {
         const manifestFile = 'vbuild-manifest.json';
         core.info('Generating manifest...');
         await eqtyCli(['manifest', 'generate', '--file', manifestFile]);
-        // Add SLSA attestation blob to manifest
-        const tmpManifestFile = 'tmp-manifest.json';
-        fs.renameSync(manifestFile, tmpManifestFile);
-        await eqtyCli([
-            'manifest',
-            'add-stored-blob',
-            slsaDsseCid,
-            tmpManifestFile,
-            '--file',
-            manifestFile,
-        ]);
-        fs.unlinkSync(tmpManifestFile);
-        const tmpManifestFileWithSigstoreBundle = 'tmp-manifest-with-sigstore-bundle.json';
-        fs.renameSync(manifestFile, tmpManifestFileWithSigstoreBundle);
-        await eqtyCli([
-            'manifest',
-            'add-stored-blob',
-            sigstoreBundleCid,
-            tmpManifestFileWithSigstoreBundle,
-            '--file',
-            manifestFile,
-        ]);
-        fs.unlinkSync(tmpManifestFileWithSigstoreBundle);
+        if (slsaDsseCid) {
+            const tmpManifestFile = 'tmp-manifest.json';
+            fs.renameSync(manifestFile, tmpManifestFile);
+            await eqtyCli([
+                'manifest',
+                'add-stored-blob',
+                slsaDsseCid,
+                tmpManifestFile,
+                '--file',
+                manifestFile,
+            ]);
+            fs.unlinkSync(tmpManifestFile);
+        }
+        if (sigstoreBundleCid) {
+            const tmpManifestFileWithSigstoreBundle = 'tmp-manifest-with-sigstore-bundle.json';
+            fs.renameSync(manifestFile, tmpManifestFileWithSigstoreBundle);
+            await eqtyCli([
+                'manifest',
+                'add-stored-blob',
+                sigstoreBundleCid,
+                tmpManifestFileWithSigstoreBundle,
+                '--file',
+                manifestFile,
+            ]);
+            fs.unlinkSync(tmpManifestFileWithSigstoreBundle);
+        }
         // Generate viewer URL with base64-url-encoded gzipped manifest
         const manifestContent = fs.readFileSync(manifestFile);
         const gzipped = zlib.gzipSync(manifestContent);
