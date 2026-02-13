@@ -14,6 +14,14 @@ inputs:
     description: 'Name for the uploaded artifact'
     required: false
     default: 'vbuild-manifest'
+  slsa-provenance:
+    description: 'Whether to create a SLSA provenance DSSE attestation'
+    required: false
+    default: 'false'
+  sigstore:
+    description: 'Whether to register the SLSA DSSE with Sigstore'
+    required: false
+    default: 'false'
 runs:
   using: 'node20'
   main: 'dist/main/index.js'

@@ -11,7 +11,7 @@ A collection of example workflows using this action is here: [github.com/eqtylab
 3. Creates signed integrity statements capturing provenance of your build
 4. Generates a manifest containing signed integrity statements and supporting blobs
 5. Uploads the manifest as a workflow artifact
-6. Signs the SLSA DSSE with Sigstore and uploads it to Rekor
+6. Optionally creates a SLSA DSSE attestation and (optionally) signs it with Sigstore/Rekor
 7. Provides a link for viewing the manifest in the VBuild viewer web app
 
 ## Usage
@@ -31,6 +31,8 @@ A collection of example workflows using this action is here: [github.com/eqtylab
 | `signer`        | The DID to use for signing statements (see value options below)            | Yes      |
 | `soft-key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
 | `artifact-name` | Name for the uploaded artifact (default: `vbuild-manifest`)                | No       |
+| `slsa-provenance` | Create a SLSA provenance DSSE attestation (default: `false`)    | No       |
+| `sigstore`      | Sign/register a Sigstore bundle for the SLSA DSSE (default: `false`; requires `slsa-provenance: true`) | No       |
 
 ### `signer` value options
 
@@ -39,10 +41,9 @@ A collection of example workflows using this action is here: [github.com/eqtylab
 
 ## Outputs
 
-The action uploads two workflow artifacts:
+The action uploads one workflow artifact:
 
 - A manifest artifact (default name: `vbuild-manifest`) containing `vbuild-manifest.json`
-- A Sigstore bundle artifact (default name: `vbuild-manifest-sigstore-bundle`) containing `sigstore-bundle.json`
 
 A link to the VBuild Viewer is also added to the workflow summary, allowing you to visualize the manifest.
 
@@ -79,7 +80,7 @@ The action runs in two phases:
 
 ## Required permissions
 
-For Sigstore signing and Rekor registration in the post step, your job must include:
+If `sigstore: true`, your job must include:
 
 ```yaml
 permissions:
@@ -91,4 +92,3 @@ permissions:
 The action uploads:
 
 - Manifest artifact: `<artifact-name>` (default: `vbuild-manifest`) containing `vbuild-manifest.json`
-- Sigstore bundle artifact: `<artifact-name>-sigstore-bundle` containing `sigstore-bundle.json`
