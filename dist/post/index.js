@@ -110815,13 +110815,27 @@ function createEqtyCliRunner(squashfsPath) {
  * Get common environment variables from GitHub Actions.
  */
 function getGitHubContext() {
+    const repoOwner = process.env.GITHUB_REPOSITORY?.split('/')[0] || 'unknown-owner';
+    const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1] || 'unknown-repo';
+    const repoRef = process.env.GITHUB_REF || 'unknown-branch';
+    const repoRev = process.env.GITHUB_SHA || 'unknown-sha';
+    const ciWorkflow = process.env.GITHUB_WORKFLOW || 'unknown-workflow';
+    const ciJob = process.env.GITHUB_JOB || 'unknown-job';
+    const githubRunId = process.env.GITHUB_RUN_ID || 'unknown-run-id';
+    const githubRunAttempt = process.env.GITHUB_RUN_ATTEMPT || 'unknown-run-attempt';
+    const repoUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}`;
+    const ciRunUrl = `${repoUrl}/actions/runs/${githubRunId}/attempts/${githubRunAttempt}`;
     return {
-        repoOwner: process.env.GITHUB_REPOSITORY?.split('/')[0] || 'unknown-owner',
-        repoName: process.env.GITHUB_REPOSITORY?.split('/')[1] || 'unknown-repo',
-        repoRef: process.env.GITHUB_REF || 'unknown-branch',
-        repoRev: process.env.GITHUB_SHA || 'unknown-commit',
-        ciWorkflow: process.env.GITHUB_WORKFLOW || 'unknown-workflow',
-        ciJob: process.env.GITHUB_JOB || 'unknown-job',
+        repoOwner,
+        repoName,
+        repoRef,
+        repoRev,
+        ciWorkflow,
+        ciJob,
+        githubRunId,
+        githubRunAttempt,
+        repoUrl,
+        ciRunUrl,
     };
 }
 function getRequiredEnv(name, env) {
@@ -111022,7 +111036,7 @@ async function run() {
             return;
         }
         const squashfsPath = path.join(extractDir, 'squashfs-root');
-        const { repoOwner, repoName, repoRef, repoRev, ciWorkflow, ciJob } = (0, common_1.getGitHubContext)();
+        const { repoOwner, repoName, repoRef, repoRev, ciWorkflow, ciJob, githubRunId, githubRunAttempt, ciRunUrl, } = (0, common_1.getGitHubContext)();
         const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath);
         // Set active DID (needed for signing in post step)
         core.info(`Setting active DID: ${signer}`);
@@ -111149,6 +111163,9 @@ async function run() {
             repoRev,
             ciWorkflow,
             ciJob,
+            githubRunId,
+            githubRunAttempt,
+            ciRunUrl,
         };
         const computationMetadataFile = 'computation-metadata.json';
         fs.writeFileSync(computationMetadataFile, JSON.stringify(computationMetadata));
