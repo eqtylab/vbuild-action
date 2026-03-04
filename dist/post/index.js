@@ -111108,7 +111108,7 @@ async function run() {
                 'in-toto-attestation',
                 'sign',
                 '--subject-name',
-                'TODO',
+                'build_output',
                 '--subject-cid',
                 outputCid,
                 '--predicate-type',
