@@ -111011,6 +111011,40 @@ const fs = __importStar(__nccwpck_require__(79896));
 const zlib = __importStar(__nccwpck_require__(43106));
 const sigstore_1 = __nccwpck_require__(94267);
 const common_1 = __nccwpck_require__(55026);
+function parseEmbeddedOutputBlobFilenames(input) {
+    return new Set(input
+        .split(/\r?\n|,/)
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0));
+}
+function findOutputFilesMatchingNames(outputPath, filenames) {
+    if (filenames.size === 0) {
+        return [];
+    }
+    const outputStat = fs.lstatSync(outputPath);
+    if (outputStat.isFile()) {
+        return filenames.has(path.basename(outputPath)) ? [outputPath] : [];
+    }
+    const matches = [];
+    const stack = [outputPath];
+    while (stack.length > 0) {
+        const currentDir = stack.pop();
+        if (!currentDir) {
+            continue;
+        }
+        const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+        for (const entry of entries) {
+            const fullPath = path.join(currentDir, entry.name);
+            if (entry.isDirectory()) {
+                stack.push(fullPath);
+            }
+            else if (entry.isFile() && filenames.has(entry.name)) {
+                matches.push(fullPath);
+            }
+        }
+    }
+    return matches;
+}
 async function run() {
     try {
         // Retrieve state from main step
@@ -111027,6 +111061,7 @@ async function run() {
         const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
         const slsaProvenance = core.getBooleanInput('slsa-provenance');
         const sigstore = core.getBooleanInput('sigstore');
+        const embeddedOutputBlobInput = core.getInput('embedded-output-blobs');
         if (sigstore && !slsaProvenance) {
             throw new Error('Input `sigstore` requires `slsa-provenance` to be true.');
         }
@@ -111038,6 +111073,7 @@ async function run() {
         const squashfsPath = path.join(extractDir, 'squashfs-root');
         const { repoOwner, repoName, repoRef, repoRev, ciWorkflow, ciJob, githubRunId, githubRunAttempt, ciRunUrl, } = (0, common_1.getGitHubContext)();
         const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath);
+        const embeddedOutputBlobFilenames = parseEmbeddedOutputBlobFilenames(embeddedOutputBlobInput);
         // Set active DID (needed for signing in post step)
         core.info(`Setting active DID: ${signer}`);
         await eqtyCli(['did', 'set-active', signer]);
@@ -111072,7 +111108,7 @@ async function run() {
                 'in-toto-attestation',
                 'sign',
                 '--subject-name',
-                'build_output',
+                'TODO',
                 '--subject-cid',
                 outputCid,
                 '--predicate-type',
@@ -111141,6 +111177,21 @@ async function run() {
         }
         else {
             core.info('Skipping SLSA provenance DSSE creation and registration.');
+        }
+        if (embeddedOutputBlobFilenames.size > 0) {
+            const matchingOutputFiles = findOutputFilesMatchingNames(output, embeddedOutputBlobFilenames);
+            if (matchingOutputFiles.length === 0) {
+                core.info(`No files matched embedded-output-blobs in output path ${output}: ${Array.from(embeddedOutputBlobFilenames).join(', ')}`);
+            }
+            else {
+                core.info(`Embedding ${matchingOutputFiles.length} output blob(s) in manifest.`);
+                for (const matchingOutputFile of matchingOutputFiles) {
+                    await eqtyCli(['cid', 'compute', matchingOutputFile, '--store', 'true']);
+                }
+            }
+        }
+        else {
+            core.info('No embedded output blobs requested.');
         }
         // Create computation statement for build
         core.info(`Creating computation statement with output: ${output}`);

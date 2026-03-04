@@ -6,6 +6,48 @@ import * as zlib from 'zlib';
 import { sign as sigstoreSign } from 'sigstore';
 import { createDsseSlsaPredicateFromEnv, createEqtyCliRunner, getGitHubContext } from './common';
 
+function parseEmbeddedOutputBlobFilenames(input: string): Set<string> {
+  return new Set(
+    input
+      .split(/\r?\n|,/)
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0)
+  );
+}
+
+function findOutputFilesMatchingNames(outputPath: string, filenames: Set<string>): string[] {
+  if (filenames.size === 0) {
+    return [];
+  }
+
+  const outputStat = fs.lstatSync(outputPath);
+  if (outputStat.isFile()) {
+    return filenames.has(path.basename(outputPath)) ? [outputPath] : [];
+  }
+
+  const matches: string[] = [];
+  const stack = [outputPath];
+
+  while (stack.length > 0) {
+    const currentDir = stack.pop();
+    if (!currentDir) {
+      continue;
+    }
+
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (entry.isFile() && filenames.has(entry.name)) {
+        matches.push(fullPath);
+      }
+    }
+  }
+
+  return matches;
+}
+
 async function run(): Promise<void> {
   try {
     // Retrieve state from main step
@@ -24,6 +66,7 @@ async function run(): Promise<void> {
     const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
     const slsaProvenance = core.getBooleanInput('slsa-provenance');
     const sigstore = core.getBooleanInput('sigstore');
+    const embeddedOutputBlobInput = core.getInput('embedded-output-blobs');
 
     if (sigstore && !slsaProvenance) {
       throw new Error('Input `sigstore` requires `slsa-provenance` to be true.');
@@ -49,6 +92,7 @@ async function run(): Promise<void> {
     } = getGitHubContext();
 
     const eqtyCli = createEqtyCliRunner(squashfsPath);
+    const embeddedOutputBlobFilenames = parseEmbeddedOutputBlobFilenames(embeddedOutputBlobInput);
 
     // Set active DID (needed for signing in post step)
     core.info(`Setting active DID: ${signer}`);
@@ -161,6 +205,25 @@ async function run(): Promise<void> {
       }
     } else {
       core.info('Skipping SLSA provenance DSSE creation and registration.');
+    }
+
+    if (embeddedOutputBlobFilenames.size > 0) {
+      const matchingOutputFiles = findOutputFilesMatchingNames(output, embeddedOutputBlobFilenames);
+
+      if (matchingOutputFiles.length === 0) {
+        core.info(
+          `No files matched embedded-output-blobs in output path ${output}: ${Array.from(
+            embeddedOutputBlobFilenames
+          ).join(', ')}`
+        );
+      } else {
+        core.info(`Embedding ${matchingOutputFiles.length} output blob(s) in manifest.`);
+        for (const matchingOutputFile of matchingOutputFiles) {
+          await eqtyCli(['cid', 'compute', matchingOutputFile, '--store', 'true']);
+        }
+      }
+    } else {
+      core.info('No embedded output blobs requested.');
     }
 
     // Create computation statement for build

@@ -22,6 +22,9 @@ inputs:
     description: 'Whether to register the SLSA DSSE with Sigstore'
     required: false
     default: 'false'
+  embedded-output-blobs:
+    description: 'Optional list of output filenames to embed in the manifest (comma/newline-separated)'
+    required: false
 runs:
   using: 'node20'
   main: 'dist/main/index.js'
