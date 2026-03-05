@@ -33,6 +33,18 @@ A collection of example workflows using this action is here: [github.com/eqtylab
 | `artifact-name` | Name for the uploaded artifact (default: `vbuild-manifest`)                | No       |
 | `slsa-provenance` | Create a SLSA provenance DSSE attestation (default: `false`)    | No       |
 | `sigstore`      | Sign/register a Sigstore bundle for the SLSA DSSE (default: `false`; requires `slsa-provenance: true`) | No       |
+| `embedded-output-blobs` | Optional comma/newline-separated list of output filenames to store and embed in the manifest | No       |
+
+Example:
+
+```yaml
+with:
+  output: dist
+  signer: vcomp-notary
+  embedded-output-blobs: |
+    model.bin
+    tokenizer.json
+```
 
 ### `signer` value options
 
