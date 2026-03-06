@@ -29,6 +29,7 @@ A collection of example workflows using this action is here: [github.com/eqtylab
 | --------------- | -------------------------------------------------------------------------- | -------- |
 | `output`        | Path to the build output (file or directory)                               | Yes      |
 | `signer`        | The DID to use for signing statements (see value options below)            | Yes      |
+| `sudo`          | Run all `eqty-cli` commands as `sudo eqty-cli` (default: `false`)          | No       |
 | `soft-key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
 | `artifact-name` | Name for the uploaded artifact (default: `vbuild-manifest`)                | No       |
 | `slsa-provenance` | Create a SLSA provenance DSSE attestation (default: `false`)    | No       |

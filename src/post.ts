@@ -66,6 +66,7 @@ async function run(): Promise<void> {
     const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
     const slsaProvenance = core.getBooleanInput('slsa-provenance');
     const sigstore = core.getBooleanInput('sigstore');
+    const useSudo = core.getBooleanInput('sudo');
     const embeddedOutputBlobInput = core.getInput('embedded-output-blobs');
 
     if (sigstore && !slsaProvenance) {
@@ -91,7 +92,7 @@ async function run(): Promise<void> {
       ciRunUrl,
     } = getGitHubContext();
 
-    const eqtyCli = createEqtyCliRunner(squashfsPath);
+    const eqtyCli = createEqtyCliRunner(squashfsPath, useSudo);
     const embeddedOutputBlobFilenames = parseEmbeddedOutputBlobFilenames(embeddedOutputBlobInput);
 
     // Set active DID (needed for signing in post step)

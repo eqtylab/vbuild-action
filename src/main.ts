@@ -17,6 +17,7 @@ async function run(): Promise<void> {
     const signer = core.getInput('signer', { required: true });
     const slsaProvenance = core.getBooleanInput('slsa-provenance');
     const sigstore = core.getBooleanInput('sigstore');
+    const useSudo = core.getBooleanInput('sudo');
 
     if (sigstore && !slsaProvenance) {
       throw new Error('Input `sigstore` requires `slsa-provenance` to be true.');
@@ -34,7 +35,7 @@ async function run(): Promise<void> {
       cwd: extractDir,
     });
 
-    const eqtyCli = createEqtyCliRunner(squashfsPath);
+    const eqtyCli = createEqtyCliRunner(squashfsPath, useSudo);
 
     // Include dot files and direcories when computing CID
     await eqtyCli(['config', 'set', 'cid_ignore.include_hidden_files', 'true']);

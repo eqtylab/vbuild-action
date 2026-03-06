@@ -11,10 +11,14 @@ export const EQTY_CLI_STORE_PATH = 'nix/store/7bxbkmddjw7zm9346azvi7ry05c7qkbk-e
 /**
  * Create a wrapper function for running eqty-cli commands with logging.
  */
-export function createEqtyCliRunner(squashfsPath: string): (args: string[]) => Promise<string> {
+export function createEqtyCliRunner(
+  squashfsPath: string,
+  useSudo = false
+): (args: string[]) => Promise<string> {
   return async (args: string[]): Promise<string> => {
-    core.info(`Running: eqty-cli ${args.join(' ')}...`);
-    const output = await runEqtyCli(squashfsPath, args);
+    const command = useSudo ? 'sudo eqty-cli' : 'eqty-cli';
+    core.info(`Running: ${command} ${args.join(' ')}...`);
+    const output = await runEqtyCli(squashfsPath, args, useSudo);
     core.info(`done.`);
     return output;
   };
@@ -190,7 +194,7 @@ export function createDsseSlsaPredicateFromEnv(
  * 2. Running the binary directly using the bundled glibc's dynamic linker
  *    with the library paths from the extracted nix store
  */
-async function runEqtyCli(squashfsPath: string, args: string[]): Promise<string> {
+async function runEqtyCli(squashfsPath: string, args: string[], useSudo = false): Promise<string> {
   const linkerPath = path.join(squashfsPath, GLIBC_STORE_PATH, 'lib/ld-linux-x86-64.so.2');
   const binaryPath = path.join(squashfsPath, EQTY_CLI_STORE_PATH, 'bin/eqty-cli');
   const nixStorePath = path.join(squashfsPath, 'nix/store');
@@ -199,7 +203,9 @@ async function runEqtyCli(squashfsPath: string, args: string[]): Promise<string>
 
   const fullArgs = ['--library-path', libPath, binaryPath, ...args];
 
-  const result = await exec.getExecOutput(linkerPath, fullArgs);
+  const result = useSudo
+    ? await exec.getExecOutput('sudo', [linkerPath, ...fullArgs])
+    : await exec.getExecOutput(linkerPath, fullArgs);
   if (result.exitCode !== 0) {
     throw new Error(`eqty-cli exited with code ${result.exitCode}: ${result.stderr}`);
   }

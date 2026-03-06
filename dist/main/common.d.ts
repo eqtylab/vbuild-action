@@ -3,7 +3,7 @@ export declare const EQTY_CLI_STORE_PATH = "nix/store/7bxbkmddjw7zm9346azvi7ry05
 /**
  * Create a wrapper function for running eqty-cli commands with logging.
  */
-export declare function createEqtyCliRunner(squashfsPath: string): (args: string[]) => Promise<string>;
+export declare function createEqtyCliRunner(squashfsPath: string, useSudo?: boolean): (args: string[]) => Promise<string>;
 /**
  * Get common environment variables from GitHub Actions.
  */
