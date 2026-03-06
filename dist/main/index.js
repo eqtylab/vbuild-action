@@ -25697,10 +25697,11 @@ exports.EQTY_CLI_STORE_PATH = 'nix/store/7bxbkmddjw7zm9346azvi7ry05c7qkbk-eqty-c
 /**
  * Create a wrapper function for running eqty-cli commands with logging.
  */
-function createEqtyCliRunner(squashfsPath) {
+function createEqtyCliRunner(squashfsPath, useSudo = false) {
     return async (args) => {
-        core.info(`Running: eqty-cli ${args.join(' ')}...`);
-        const output = await runEqtyCli(squashfsPath, args);
+        const command = useSudo ? 'sudo eqty-cli' : 'eqty-cli';
+        core.info(`Running: ${command} ${args.join(' ')}...`);
+        const output = await runEqtyCli(squashfsPath, args, useSudo);
         core.info(`done.`);
         return output;
     };
@@ -25817,13 +25818,15 @@ function createDsseSlsaPredicateFromEnv(env = process.env) {
  * 2. Running the binary directly using the bundled glibc's dynamic linker
  *    with the library paths from the extracted nix store
  */
-async function runEqtyCli(squashfsPath, args) {
+async function runEqtyCli(squashfsPath, args, useSudo = false) {
     const linkerPath = path.join(squashfsPath, exports.GLIBC_STORE_PATH, 'lib/ld-linux-x86-64.so.2');
     const binaryPath = path.join(squashfsPath, exports.EQTY_CLI_STORE_PATH, 'bin/eqty-cli');
     const nixStorePath = path.join(squashfsPath, 'nix/store');
     const libPath = findLibPaths(nixStorePath);
     const fullArgs = ['--library-path', libPath, binaryPath, ...args];
-    const result = await exec.getExecOutput(linkerPath, fullArgs);
+    const result = useSudo
+        ? await exec.getExecOutput('sudo', [linkerPath, ...fullArgs])
+        : await exec.getExecOutput(linkerPath, fullArgs);
     if (result.exitCode !== 0) {
         throw new Error(`eqty-cli exited with code ${result.exitCode}: ${result.stderr}`);
     }
@@ -25914,6 +25917,7 @@ async function run() {
         const signer = core.getInput('signer', { required: true });
         const slsaProvenance = core.getBooleanInput('slsa-provenance');
         const sigstore = core.getBooleanInput('sigstore');
+        const useSudo = core.getBooleanInput('sudo');
         if (sigstore && !slsaProvenance) {
             throw new Error('Input `sigstore` requires `slsa-provenance` to be true.');
         }
@@ -25926,7 +25930,7 @@ async function run() {
         await exec.exec(appImagePath, ['--appimage-extract'], {
             cwd: extractDir,
         });
-        const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath);
+        const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath, useSudo);
         // Include dot files and direcories when computing CID
         await eqtyCli(['config', 'set', 'cid_ignore.include_hidden_files', 'true']);
         // Ignore .git directory when computing CID

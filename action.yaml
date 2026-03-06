@@ -7,6 +7,10 @@ inputs:
   signer:
     description: 'The DID to use for signing statements'
     required: true
+  sudo:
+    description: 'Run eqty-cli commands with sudo'
+    required: false
+    default: 'false'
   soft-key:
     description: 'Hex-encoded secp256r1 private key (used when signer is "soft-key")'
     required: false
