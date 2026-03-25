@@ -25988,29 +25988,9 @@ async function run() {
             '--metadata',
             inputMetadataFile,
         ]);
-
-        core.info('Registering build actions...');
-        const actionCid = await eqtyCli(['cid', 'compute', '../../_actions']);
-        await eqtyCli(['integrity', 'add-data-statement', '--data-cid', actionCid]);
-        const actionMetadata = {
-            name: 'GitHub Actions',
-            assetType: 'Code'
-        };
-        const actionMetadataFile = 'action-metadata.json';
-        fs.writeFileSync(actionMetadataFile, JSON.stringify(actionMetadata));
-        await eqtyCli([
-            'integrity',
-            'add-metadata-statement',
-            '--subject',
-            `urn:cid:${actionCid}`,
-            '--metadata',
-            actionMetadataFile,
-        ]);
-
         // Save state for post step
         core.saveState('extractDir', extractDir);
         core.saveState('inputCid', inputCid);
-        core.saveState('actionCid', actionCid);
         core.saveState('signer', signer);
         core.info('Main step completed. Input registered successfully.');
     }

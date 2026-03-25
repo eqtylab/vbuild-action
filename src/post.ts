@@ -54,8 +54,7 @@ async function run(): Promise<void> {
     const extractDir = core.getState('extractDir');
     const inputCid = core.getState('inputCid');
     const signer = core.getState('signer');
-    const actionCid = core.getState('actionCid');
-
+    
     // Check if main step completed successfully
     if (!extractDir || !inputCid || !signer) {
       core.warning('Main step did not complete successfully. Skipping post step.');
@@ -227,7 +226,26 @@ async function run(): Promise<void> {
     } else {
       core.info('No embedded output blobs requested.');
     }
-
+    
+    // Hash the downloaded actions
+      core.info('Registering build actions...');
+      const actionCid = await eqtyCli(['cid', 'compute', '../../_actions']);
+      await eqtyCli(['integrity', 'add-data-statement', '--data-cid', actionCid]);
+      const actionMetadata = {
+          name: 'GitHub Actions',
+          assetType: 'Code'
+      };
+      const actionMetadataFile = 'action-metadata.json';
+      fs.writeFileSync(actionMetadataFile, JSON.stringify(actionMetadata));
+      await eqtyCli([
+          'integrity',
+          'add-metadata-statement',
+          '--subject',
+          `urn:cid:${actionCid}`,
+          '--metadata',
+          actionMetadataFile,
+        ]);
+      
     // Create computation statement for build
     core.info(`Creating computation statement with output: ${output}`);
     const computeUrn = await eqtyCli([
