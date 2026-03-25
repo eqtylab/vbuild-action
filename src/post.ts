@@ -225,8 +225,7 @@ async function run(): Promise<void> {
       }
     } else {
       core.info('No embedded output blobs requested.');
-    }
-    
+    }    
     // Hash the downloaded actions
     core.info('Registering build actions...');
     const actionCid = await eqtyCli(['cid', 'compute', '../../_actions']);
