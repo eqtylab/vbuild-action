@@ -111197,13 +111197,33 @@ async function run() {
         else {
             core.info('No embedded output blobs requested.');
         }
+        // Hash the downloaded actions
+        core.info('Registering build actions...');
+        const actionCid = await eqtyCli(['cid', 'compute', '../../_actions']);
+        await eqtyCli(['integrity', 'add-data-statement', '--data-cid', actionCid]);
+        const actionMetadata = {
+            name: 'GitHub Actions',
+            assetType: 'Code'
+        };
+        const actionMetadataFile = 'action-metadata.json';
+        fs.writeFileSync(actionMetadataFile, JSON.stringify(actionMetadata));
+        await eqtyCli([
+            'integrity',
+            'add-metadata-statement',
+            '--subject',
+            `urn:cid:${actionCid}`,
+            '--metadata',
+            actionMetadataFile,
+        ]);
         // Create computation statement for build
         core.info(`Creating computation statement with output: ${output}`);
         const computeUrn = await eqtyCli([
             'integrity',
             'add-computation-statement',
             '--input',
-            inputCid,
+            [inputCid, actionCid]
+                .filter((cid) => Boolean(cid))
+                .join(','),
             '--output',
             [outputCid, slsaDsseCid, sigstoreBundleCid]
                 .filter((cid) => Boolean(cid))
