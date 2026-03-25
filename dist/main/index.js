@@ -25990,7 +25990,7 @@ async function run() {
         ]);
 
         core.info('Registering build actions...');
-        const actionCid = await eqtyCli(['cid', 'compute', '/home/runner/work/_actions/']);
+        const actionCid = await eqtyCli(['cid', 'compute', '../../_actions']);
         await eqtyCli(['integrity', 'add-data-statement', '--data-cid', actionCid]);
         const actionMetadata = {
             name: 'GitHub Actions',
