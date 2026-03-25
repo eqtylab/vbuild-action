@@ -54,6 +54,7 @@ async function run(): Promise<void> {
     const extractDir = core.getState('extractDir');
     const inputCid = core.getState('inputCid');
     const signer = core.getState('signer');
+    const actionCid = core.getState('actionCid');
 
     // Check if main step completed successfully
     if (!extractDir || !inputCid || !signer) {
@@ -233,7 +234,9 @@ async function run(): Promise<void> {
       'integrity',
       'add-computation-statement',
       '--input',
-      inputCid,
+      [inputCid,actionCid]
+        .filter((cid): cid is string => Boolean(cid))
+        .join(','),
       '--output',
       [outputCid, slsaDsseCid, sigstoreBundleCid]
         .filter((cid): cid is string => Boolean(cid))
