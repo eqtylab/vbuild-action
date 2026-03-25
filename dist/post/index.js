@@ -111199,7 +111199,7 @@ async function run() {
         }
         // Hash the downloaded actions
         core.info('Registering build actions...');
-        const actionCid = await eqtyCli(['cid', 'compute', '../../_actions']);
+        const actionCid = await eqtyCli(['cid', 'compute', '../../_actions/']);
         await eqtyCli(['integrity', 'add-data-statement', '--data-cid', actionCid]);
         const actionMetadata = {
             name: 'GitHub Actions',
