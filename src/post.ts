@@ -7,26 +7,54 @@ import { sign as sigstoreSign } from 'sigstore';
 import { createDsseSlsaPredicateFromEnv, createEqtyCliRunner, getGitHubContext } from './common';
 
 function parseEmbeddedOutputBlobFilenames(input: string): Set<string> {
-  return new Set(
-    input
-      .split(/\r?\n|,/)
-      .map((value) => value.trim())
-      .filter((value) => value.length > 0)
+  const parsedValues = input
+    .split(/\r?\n|,/)
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+  const uniqueValues = Array.from(new Set(parsedValues));
+
+  core.debug(`embedded-output-blobs raw input: ${JSON.stringify(input)}`);
+  core.debug(
+    `embedded-output-blobs parsed filenames (${uniqueValues.length}): ${
+      uniqueValues.length > 0 ? uniqueValues.join(', ') : '(none)'
+    }`
   );
+  if (uniqueValues.length !== parsedValues.length) {
+    core.debug(
+      `embedded-output-blobs contained duplicates; using unique filename count: ${uniqueValues.length}`
+    );
+  }
+
+  return new Set(uniqueValues);
 }
 
-function findOutputFilesMatchingNames(outputPath: string, filenames: Set<string>): string[] {
+interface OutputFileMatchResult {
+  matches: string[];
+  scannedFileCount: number;
+}
+
+function findOutputFilesMatchingNames(
+  outputPath: string,
+  filenames: Set<string>
+): OutputFileMatchResult {
   if (filenames.size === 0) {
-    return [];
+    return { matches: [], scannedFileCount: 0 };
   }
 
   const outputStat = fs.lstatSync(outputPath);
   if (outputStat.isFile()) {
-    return filenames.has(path.basename(outputPath)) ? [outputPath] : [];
+    const isMatch = filenames.has(path.basename(outputPath));
+    core.debug(
+      `Output path is a file. Basename "${path.basename(outputPath)}" ${
+        isMatch ? 'matches' : 'does not match'
+      } requested embedded-output-blobs.`
+    );
+    return { matches: isMatch ? [outputPath] : [], scannedFileCount: 1 };
   }
 
   const matches: string[] = [];
   const stack = [outputPath];
+  let scannedFileCount = 0;
 
   while (stack.length > 0) {
     const currentDir = stack.pop();
@@ -40,12 +68,15 @@ function findOutputFilesMatchingNames(outputPath: string, filenames: Set<string>
       if (entry.isDirectory()) {
         stack.push(fullPath);
       } else if (entry.isFile() && filenames.has(entry.name)) {
+        scannedFileCount += 1;
         matches.push(fullPath);
+      } else if (entry.isFile()) {
+        scannedFileCount += 1;
       }
     }
   }
 
-  return matches;
+  return { matches, scannedFileCount };
 }
 
 async function run(): Promise<void> {
@@ -209,7 +240,33 @@ async function run(): Promise<void> {
     }
 
     if (embeddedOutputBlobFilenames.size > 0) {
-      const matchingOutputFiles = findOutputFilesMatchingNames(output, embeddedOutputBlobFilenames);
+      core.info(
+        `embedded-output-blobs matching uses filename basenames only (not relative paths).`
+      );
+      core.info(
+        `Requested embedded-output-blobs (${embeddedOutputBlobFilenames.size}): ${Array.from(
+          embeddedOutputBlobFilenames
+        ).join(', ')}`
+      );
+      const { matches: matchingOutputFiles, scannedFileCount } = findOutputFilesMatchingNames(
+        output,
+        embeddedOutputBlobFilenames
+      );
+      core.info(`Scanned ${scannedFileCount} file(s) under output path "${output}".`);
+
+      const matchedBasenames = new Set(
+        matchingOutputFiles.map((filePath) => path.basename(filePath))
+      );
+      const unmatchedFilenames = Array.from(embeddedOutputBlobFilenames).filter(
+        (filename) => !matchedBasenames.has(filename)
+      );
+      if (unmatchedFilenames.length > 0) {
+        core.warning(
+          `Requested embedded-output-blobs filename(s) not found under "${output}": ${unmatchedFilenames.join(
+            ', '
+          )}`
+        );
+      }
 
       if (matchingOutputFiles.length === 0) {
         core.info(
@@ -220,7 +277,8 @@ async function run(): Promise<void> {
       } else {
         core.info(`Embedding ${matchingOutputFiles.length} output blob(s) in manifest.`);
         for (const matchingOutputFile of matchingOutputFiles) {
-          await eqtyCli(['cid', 'compute', matchingOutputFile, '--store', 'true']);
+          const blobCid = await eqtyCli(['cid', 'compute', matchingOutputFile, '--store', 'true']);
+          core.info(`Embedded output blob "${matchingOutputFile}" with CID ${blobCid}.`);
         }
       }
     } else {
