@@ -1,0 +1,79 @@
+name: Test Action
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  basic-functionality:
+    name: Run Local Action
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Execute vbuild action
+        uses: ./
+        with:
+          output: test-output
+          signer: soft-key
+          soft-key: 0000000000000000000000000000000000000000000000000000000000000001
+          artifact-name: test-vbuild-manifest
+
+      - name: Produce build output
+        run: |
+          mkdir -p test-output
+          echo "hello-from-ci" > test-output/example.txt
+
+  embed-artifact-blob:
+    name: Embed Artifact Blob
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Execute vbuild action with one embedded output blob
+        uses: ./
+        with:
+          output: test-output-single-blob
+          signer: soft-key
+          soft-key: 0000000000000000000000000000000000000000000000000000000000000001
+          artifact-name: test-vbuild-manifest-single-blob
+          embedded-output-blobs: model.bin
+
+      - name: Produce build output with one embeddable file
+        run: |
+          mkdir -p test-output-single-blob
+          echo "model-weights" > test-output-single-blob/model.bin
+          echo "not-embedded" > test-output-single-blob/notes.txt
+
+  embed-2-artifact-blobs:
+    name: Embed Two Artifact Blobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Execute vbuild action with two embedded output blobs
+        uses: ./
+        with:
+          output: test-output-two-blobs
+          signer: soft-key
+          soft-key: 0000000000000000000000000000000000000000000000000000000000000001
+          artifact-name: test-vbuild-manifest-two-blobs
+          embedded-output-blobs: |
+            model.bin
+            tokenizer.json
+
+      - name: Produce build output with two embeddable files
+        run: |
+          mkdir -p test-output-two-blobs
+          echo "model-weights" > test-output-two-blobs/model.bin
+          echo '{"tokenizer":"ok"}' > test-output-two-blobs/tokenizer.json
+          echo "not-embedded" > test-output-two-blobs/notes.txt
