@@ -7,20 +7,30 @@ import { sign as sigstoreSign } from 'sigstore';
 import { createDsseSlsaPredicateFromEnv, createEqtyCliRunner, getGitHubContext } from './common';
 
 function parseEmbeddedOutputBlobFilenames(input: string): Set<string> {
+  const inputLines = input.split(/\r?\n/);
+  core.info(`embedded-output-blobs raw input: ${JSON.stringify(input)}`);
+  core.info(
+    `embedded-output-blobs raw lines (${inputLines.length}): ${inputLines
+      .map((line, index) => `[${index}] ${JSON.stringify(line)}`)
+      .join(', ')}`
+  );
+
   const parsedValues = input
     .split(/\r?\n|,/)
     .map((value) => value.trim())
     .filter((value) => value.length > 0);
   const uniqueValues = Array.from(new Set(parsedValues));
 
-  core.debug(`embedded-output-blobs raw input: ${JSON.stringify(input)}`);
-  core.debug(
+  parsedValues.forEach((value, index) => {
+    core.info(`embedded-output-blobs parsed token [${index}]: "${value}"`);
+  });
+  core.info(
     `embedded-output-blobs parsed filenames (${uniqueValues.length}): ${
       uniqueValues.length > 0 ? uniqueValues.join(', ') : '(none)'
     }`
   );
   if (uniqueValues.length !== parsedValues.length) {
-    core.debug(
+    core.info(
       `embedded-output-blobs contained duplicates; using unique filename count: ${uniqueValues.length}`
     );
   }
@@ -31,6 +41,8 @@ function parseEmbeddedOutputBlobFilenames(input: string): Set<string> {
 interface OutputFileMatchResult {
   matches: string[];
   scannedFileCount: number;
+  scannedDirectoryCount: number;
+  observedBasenames: Set<string>;
 }
 
 function findOutputFilesMatchingNames(
@@ -38,29 +50,45 @@ function findOutputFilesMatchingNames(
   filenames: Set<string>
 ): OutputFileMatchResult {
   if (filenames.size === 0) {
-    return { matches: [], scannedFileCount: 0 };
+    return {
+      matches: [],
+      scannedFileCount: 0,
+      scannedDirectoryCount: 0,
+      observedBasenames: new Set(),
+    };
   }
 
   const outputStat = fs.lstatSync(outputPath);
   if (outputStat.isFile()) {
+    const basename = path.basename(outputPath);
     const isMatch = filenames.has(path.basename(outputPath));
-    core.debug(
-      `Output path is a file. Basename "${path.basename(outputPath)}" ${
+    core.info(
+      `Output path is a file. Basename "${basename}" ${
         isMatch ? 'matches' : 'does not match'
       } requested embedded-output-blobs.`
     );
-    return { matches: isMatch ? [outputPath] : [], scannedFileCount: 1 };
+    return {
+      matches: isMatch ? [outputPath] : [],
+      scannedFileCount: 1,
+      scannedDirectoryCount: 0,
+      observedBasenames: new Set([basename]),
+    };
   }
 
   const matches: string[] = [];
   const stack = [outputPath];
+  const observedBasenames = new Set<string>();
   let scannedFileCount = 0;
+  let scannedDirectoryCount = 0;
+
+  core.info(`Scanning output directory tree for embedded blobs: ${outputPath}`);
 
   while (stack.length > 0) {
     const currentDir = stack.pop();
     if (!currentDir) {
       continue;
     }
+    scannedDirectoryCount += 1;
 
     const entries = fs.readdirSync(currentDir, { withFileTypes: true });
     for (const entry of entries) {
@@ -69,14 +97,17 @@ function findOutputFilesMatchingNames(
         stack.push(fullPath);
       } else if (entry.isFile() && filenames.has(entry.name)) {
         scannedFileCount += 1;
+        observedBasenames.add(entry.name);
         matches.push(fullPath);
+        core.info(`embedded-output-blobs matched filename "${entry.name}" at path "${fullPath}"`);
       } else if (entry.isFile()) {
         scannedFileCount += 1;
+        observedBasenames.add(entry.name);
       }
     }
   }
 
-  return { matches, scannedFileCount };
+  return { matches, scannedFileCount, scannedDirectoryCount, observedBasenames };
 }
 
 async function run(): Promise<void> {
@@ -248,11 +279,34 @@ async function run(): Promise<void> {
           embeddedOutputBlobFilenames
         ).join(', ')}`
       );
-      const { matches: matchingOutputFiles, scannedFileCount } = findOutputFilesMatchingNames(
-        output,
-        embeddedOutputBlobFilenames
+      const {
+        matches: matchingOutputFiles,
+        scannedFileCount,
+        scannedDirectoryCount,
+        observedBasenames,
+      } = findOutputFilesMatchingNames(output, embeddedOutputBlobFilenames);
+      core.info(
+        `Scanned ${scannedFileCount} file(s) across ${scannedDirectoryCount} director${
+          scannedDirectoryCount === 1 ? 'y' : 'ies'
+        } under output path "${output}".`
       );
-      core.info(`Scanned ${scannedFileCount} file(s) under output path "${output}".`);
+      core.info(`Observed ${observedBasenames.size} unique output filename basenames.`);
+
+      const sortedObservedBasenames = Array.from(observedBasenames).sort();
+      const basenamePreviewLimit = 60;
+      if (sortedObservedBasenames.length <= basenamePreviewLimit) {
+        core.info(
+          `Observed output basenames: ${
+            sortedObservedBasenames.length > 0 ? sortedObservedBasenames.join(', ') : '(none)'
+          }`
+        );
+      } else {
+        core.info(
+          `Observed output basenames (first ${basenamePreviewLimit} of ${sortedObservedBasenames.length}): ${sortedObservedBasenames
+            .slice(0, basenamePreviewLimit)
+            .join(', ')}`
+        );
+      }
 
       const matchedBasenames = new Set(
         matchingOutputFiles.map((filePath) => path.basename(filePath))
@@ -266,6 +320,8 @@ async function run(): Promise<void> {
             ', '
           )}`
         );
+      } else {
+        core.info('All requested embedded-output-blobs filenames were found in output.');
       }
 
       if (matchingOutputFiles.length === 0) {
