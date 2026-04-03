@@ -21,7 +21,8 @@ jobs:
         with:
           output: test-output
           signer: soft-key
-          soft-key: 0000000000000000000000000000000000000000000000000000000000000001
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
           artifact-name: test-vbuild-manifest
 
       - name: Produce build output
@@ -42,7 +43,8 @@ jobs:
         with:
           output: test-output-single-blob
           signer: soft-key
-          soft-key: 0000000000000000000000000000000000000000000000000000000000000001
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
           artifact-name: test-vbuild-manifest-single-blob
           embedded-output-blobs: model.bin
 
@@ -65,7 +67,8 @@ jobs:
         with:
           output: test-output-two-blobs
           signer: soft-key
-          soft-key: 0000000000000000000000000000000000000000000000000000000000000001
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
           artifact-name: test-vbuild-manifest-two-blobs
           embedded-output-blobs: |
             model.bin
