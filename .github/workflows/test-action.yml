@@ -51,7 +51,7 @@ jobs:
       - name: Produce build output with one embeddable file
         run: |
           mkdir -p test-output-single-blob
-          echo "model-weights" > test-output-single-blob/model.bin
+          cp .github/test-fixtures/model.bin test-output-single-blob/model.bin
           echo "not-embedded" > test-output-single-blob/notes.txt
 
   embed-2-artifact-blobs:
@@ -77,6 +77,6 @@ jobs:
       - name: Produce build output with two embeddable files
         run: |
           mkdir -p test-output-two-blobs
-          echo "model-weights" > test-output-two-blobs/model.bin
+          cp .github/test-fixtures/model.bin test-output-two-blobs/model.bin
           echo '{"tokenizer":"ok"}' > test-output-two-blobs/tokenizer.json
           echo "not-embedded" > test-output-two-blobs/notes.txt
