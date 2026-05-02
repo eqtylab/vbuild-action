@@ -29,6 +29,26 @@ inputs:
   embedded-output-blobs:
     description: 'Optional list of output filenames to embed in the manifest (comma/newline-separated)'
     required: false
+  oci-image:
+    description: |
+      Optional. If set, attach the generated manifest to this OCI image as an
+      OCI 1.1 referrer artifact (via `vbuild attach`). Format:
+      `registry/repo:tag` or `registry/repo@sha256:...`. The image must
+      already exist in the registry. Requires `vbuild` to be on PATH.
+    required: false
+  oci-registry-username:
+    description: 'Username for the OCI registry. Used only when `oci-image` is set.'
+    required: false
+  oci-registry-password:
+    description: 'Password or token for the OCI registry. Used only when `oci-image` is set.'
+    required: false
+  oci-artifact-type:
+    description: 'artifactType for the attached referrer manifest. Used only when `oci-image` is set.'
+    required: false
+    default: 'application/vnd.eqty.vbuild.manifest.v1+json'
+outputs:
+  manifest:
+    description: 'Path to the generated VBuild manifest JSON file.'
 runs:
   using: 'node20'
   main: 'dist/main/index.js'

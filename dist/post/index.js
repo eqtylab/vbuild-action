@@ -111009,11 +111009,45 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 const core = __importStar(__nccwpck_require__(37484));
 const artifact = __importStar(__nccwpck_require__(76846));
+const exec = __importStar(__nccwpck_require__(95236));
 const path = __importStar(__nccwpck_require__(16928));
 const fs = __importStar(__nccwpck_require__(79896));
 const zlib = __importStar(__nccwpck_require__(43106));
 const sigstore_1 = __nccwpck_require__(94267);
 const common_1 = __nccwpck_require__(55026);
+async function attachManifestToOciImage(manifestPath, image) {
+    const username = core.getInput('oci-registry-username');
+    const password = core.getInput('oci-registry-password');
+    const artifactType = core.getInput('oci-artifact-type');
+    const args = ['attach', manifestPath, image];
+    if (username) {
+        args.push('--username', username);
+    }
+    if (password) {
+        args.push('--password', password);
+    }
+    if (artifactType) {
+        args.push('--artifact-type', artifactType);
+    }
+    core.info(`Attaching manifest to ${image} as an OCI referrer artifact...`);
+    try {
+        // `vbuild` is expected to be on PATH (true on vbuild runners; users on
+        // other runners must install it themselves before this step runs).
+        const result = await exec.getExecOutput('vbuild', args, {
+            ignoreReturnCode: true,
+            silent: false,
+        });
+        if (result.exitCode !== 0) {
+            throw new Error(`vbuild attach exited with code ${result.exitCode}: ${result.stderr.trim()}`);
+        }
+    }
+    catch (err) {
+        if (err instanceof Error && /ENOENT|not found/i.test(err.message)) {
+            throw new Error('`vbuild` was not found on PATH. The OCI attach step requires the vbuild CLI to be installed on the runner.');
+        }
+        throw err;
+    }
+}
 function parseEmbeddedOutputBlobFilenames(input) {
     return new Set(input
         .split(/\r?\n|,/)
@@ -111279,6 +111313,15 @@ async function run() {
         const artifactClient = new artifact.DefaultArtifactClient();
         await artifactClient.uploadArtifact(artifactName, [manifestFile], '.');
         core.info('Manifest uploaded successfully.');
+        // Expose the manifest path so downstream workflow steps can find it
+        // without having to know where it lives on disk.
+        const manifestAbsolutePath = path.resolve(manifestFile);
+        core.setOutput('manifest', manifestAbsolutePath);
+        // Optionally attach the manifest to an OCI image as a referrer artifact.
+        const ociImage = core.getInput('oci-image');
+        if (ociImage) {
+            await attachManifestToOciImage(manifestAbsolutePath, ociImage);
+        }
         core.info('Post step completed. Output and computation registered successfully.');
     }
     catch (error) {
