@@ -175,32 +175,48 @@ async function run(): Promise<void> {
         core.info('Signing SLSA DSSE with Sigstore and uploading to Rekor...');
         const sigstoreBundleFile = 'sigstore-bundle.json';
         const slsaDsseBytes = fs.readFileSync(slsaDsseFile);
-        const sigstoreBundle = await sigstoreSign(slsaDsseBytes, { tlogUpload: true });
-        fs.writeFileSync(sigstoreBundleFile, JSON.stringify(sigstoreBundle, null, 2));
+        // sigstore-js v4 hardcodes `fetchOnConflict: false`, so a Rekor 409
+        // (which sigstore-js's own HTTP retry can trigger when the first
+        // POST landed but the response was lost) bubbles up as a fatal
+        // error. The entry exists in Rekor either way — skip our manifest
+        // bundle registration and continue.
+        let sigstoreBundle: unknown;
+        try {
+          sigstoreBundle = await sigstoreSign(slsaDsseBytes, { tlogUpload: true });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes('equivalent entry already exists')) throw err;
+          core.warning(
+            `Sigstore signing reported a duplicate Rekor entry; skipping bundle registration. ${msg}`
+          );
+        }
+        if (sigstoreBundle) {
+          fs.writeFileSync(sigstoreBundleFile, JSON.stringify(sigstoreBundle, null, 2));
 
-        // Register Sigstore bundle
-        sigstoreBundleCid = await eqtyCli([
-          'cid',
-          'compute',
-          sigstoreBundleFile,
-          '--store',
-          'true',
-        ]);
-        await eqtyCli(['integrity', 'add-data-statement', '--data-cid', sigstoreBundleCid]);
-        const sigstoreBundleMetadata = {
-          name: 'Sigstore Bundle',
-          assetType: 'Attestation',
-        };
-        const sigstoreBundleMetadataFile = 'sigstore-bundle-metadata.json';
-        fs.writeFileSync(sigstoreBundleMetadataFile, JSON.stringify(sigstoreBundleMetadata));
-        await eqtyCli([
-          'integrity',
-          'add-metadata-statement',
-          '--subject',
-          `urn:cid:${sigstoreBundleCid}`,
-          '--metadata',
-          sigstoreBundleMetadataFile,
-        ]);
+          // Register Sigstore bundle
+          sigstoreBundleCid = await eqtyCli([
+            'cid',
+            'compute',
+            sigstoreBundleFile,
+            '--store',
+            'true',
+          ]);
+          await eqtyCli(['integrity', 'add-data-statement', '--data-cid', sigstoreBundleCid]);
+          const sigstoreBundleMetadata = {
+            name: 'Sigstore Bundle',
+            assetType: 'Attestation',
+          };
+          const sigstoreBundleMetadataFile = 'sigstore-bundle-metadata.json';
+          fs.writeFileSync(sigstoreBundleMetadataFile, JSON.stringify(sigstoreBundleMetadata));
+          await eqtyCli([
+            'integrity',
+            'add-metadata-statement',
+            '--subject',
+            `urn:cid:${sigstoreBundleCid}`,
+            '--metadata',
+            sigstoreBundleMetadataFile,
+          ]);
+        }
       } else {
         core.info('Skipping Sigstore bundle creation and registration.');
       }
