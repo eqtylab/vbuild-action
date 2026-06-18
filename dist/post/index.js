@@ -111014,6 +111014,53 @@ const fs = __importStar(__nccwpck_require__(79896));
 const zlib = __importStar(__nccwpck_require__(43106));
 const sigstore_1 = __nccwpck_require__(94267);
 const common_1 = __nccwpck_require__(55026);
+// Audience expected by the public-good Fulcio instance; also the default used
+// by sigstore-js's CIContextProvider.
+const OIDC_TOKEN_AUDIENCE = 'sigstore';
+const OIDC_TOKEN_MAX_ATTEMPTS = 5;
+// Render an error and its full `cause` chain. sigstore-js wraps the real
+// failure (e.g. the network error behind "error retrieving identity token") in
+// a `cause`, which `error.message` alone drops, so failures show up in the log
+// as an opaque one-liner. Use this anywhere we report a caught error.
+function describeError(err) {
+    if (!(err instanceof Error)) {
+        return String(err);
+    }
+    let description = err.stack ?? `${err.name}: ${err.message}`;
+    let cause = err.cause;
+    while (cause !== undefined) {
+        if (cause instanceof Error) {
+            description += `\nCaused by: ${cause.stack ?? `${cause.name}: ${cause.message}`}`;
+            cause = cause.cause;
+        }
+        else {
+            description += `\nCaused by: ${String(cause)}`;
+            cause = undefined;
+        }
+    }
+    return description;
+}
+// Fetch the GitHub OIDC identity token with our own retry loop so a transient
+// failure doesn't crash the whole job. @actions/core's getIDToken surfaces a
+// real error message (unlike sigstore-js, which masks it) and we retry on
+// every failure with backoff, rather than the narrow set sigstore-js retries
+// on internally.
+async function fetchIdentityTokenWithRetry() {
+    let lastError;
+    for (let attempt = 1; attempt <= OIDC_TOKEN_MAX_ATTEMPTS; attempt++) {
+        try {
+            return await core.getIDToken(OIDC_TOKEN_AUDIENCE);
+        }
+        catch (err) {
+            lastError = err;
+            core.warning(`Failed to retrieve GitHub OIDC identity token (attempt ${attempt}/${OIDC_TOKEN_MAX_ATTEMPTS}): ${describeError(err)}`);
+            if (attempt < OIDC_TOKEN_MAX_ATTEMPTS) {
+                await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+            }
+        }
+    }
+    throw new Error(`Could not retrieve GitHub OIDC identity token for Sigstore signing after ${OIDC_TOKEN_MAX_ATTEMPTS} attempts: ${describeError(lastError)}`);
+}
 function parseEmbeddedOutputBlobFilenames(input) {
     return new Set(input
         .split(/\r?\n|,/)
@@ -111145,6 +111192,14 @@ async function run() {
                     Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
                 if (!hasGitHubOidcEnv && !process.env.SIGSTORE_ID_TOKEN) {
                     throw new Error('Sigstore signing requires OIDC token access. Ensure the workflow job grants `id-token: write`.');
+                }
+                // Pre-fetch the OIDC token ourselves and hand it to sigstore-js via
+                // SIGSTORE_ID_TOKEN. sigstore-js otherwise fetches it internally with
+                // only two retries scoped to a narrow set of failures, so transient
+                // OIDC issues (a momentary 401/403, a DNS blip, a malformed body)
+                // would fail the run with an opaque "error retrieving identity token".
+                if (hasGitHubOidcEnv && !process.env.SIGSTORE_ID_TOKEN) {
+                    process.env.SIGSTORE_ID_TOKEN = await fetchIdentityTokenWithRetry();
                 }
                 core.info('Signing SLSA DSSE with Sigstore and uploading to Rekor...');
                 const sigstoreBundleFile = 'sigstore-bundle.json';
@@ -111298,6 +111353,9 @@ async function run() {
         core.info('Post step completed. Output and computation registered successfully.');
     }
     catch (error) {
+        // Log the full error (including any `cause` chain) so intermittent
+        // failures are diagnosable, then fail with the concise message.
+        core.error(describeError(error));
         if (error instanceof Error) {
             core.setFailed(error.message);
         }
