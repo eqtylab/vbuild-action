@@ -110788,8 +110788,9 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.EQTY_CLI_STORE_PATH = exports.GLIBC_STORE_PATH = void 0;
+exports.VCOMP_NOTARY_URL = exports.EQTY_CLI_STORE_PATH = exports.GLIBC_STORE_PATH = void 0;
 exports.createEqtyCliRunner = createEqtyCliRunner;
+exports.waitForNotaryReady = waitForNotaryReady;
 exports.getGitHubContext = getGitHubContext;
 exports.createDsseSlsaPredicateFromEnv = createDsseSlsaPredicateFromEnv;
 const core = __importStar(__nccwpck_require__(37484));
@@ -110799,7 +110800,9 @@ const fs = __importStar(__nccwpck_require__(79896));
 // Paths within the extracted nix store
 // TODO: manage everything with app image better
 exports.GLIBC_STORE_PATH = 'nix/store/8p33is69mjdw3bi1wmi8v2zpsxir8nwd-glibc-2.40-66';
-exports.EQTY_CLI_STORE_PATH = 'nix/store/7bxbkmddjw7zm9346azvi7ry05c7qkbk-eqty-cli-0.0.0';
+exports.EQTY_CLI_STORE_PATH = 'nix/store/d0nkyqp3qbbs8kk6azj90s364f06xgy4-eqty-cli-0.0.0';
+// URL of the vcomp-notary HTTP service running on the runner.
+exports.VCOMP_NOTARY_URL = 'http://127.0.0.1:8066';
 /**
  * Create a wrapper function for running eqty-cli commands with logging.
  */
@@ -110811,6 +110814,31 @@ function createEqtyCliRunner(squashfsPath, useSudo = false) {
         core.info(`done.`);
         return output;
     };
+}
+/**
+ * Poll the vcomp-notary /v1/isReady endpoint until it returns HTTP 200 or the
+ * timeout is exceeded. Bubbles up the last error / status if the notary never
+ * becomes ready.
+ */
+async function waitForNotaryReady(url = `${exports.VCOMP_NOTARY_URL}/v1/isReady`, timeoutMs = 120000, intervalMs = 1000) {
+    const deadline = Date.now() + timeoutMs;
+    let lastError = 'unknown';
+    core.info(`Waiting for vcomp-notary at ${url} to be ready...`);
+    while (Date.now() < deadline) {
+        try {
+            const res = await fetch(url);
+            if (res.ok) {
+                core.info('vcomp-notary is ready.');
+                return;
+            }
+            lastError = `HTTP ${res.status}`;
+        }
+        catch (err) {
+            lastError = err instanceof Error ? err.message : String(err);
+        }
+        await new Promise((r) => setTimeout(r, intervalMs));
+    }
+    throw new Error(`vcomp-notary not ready after ${timeoutMs / 1000}s (last: ${lastError})`);
 }
 /**
  * Get common environment variables from GitHub Actions.
@@ -111125,6 +111153,9 @@ async function run() {
         const { repoOwner, repoName, repoRef, repoRev, ciWorkflow, ciJob, githubRunId, githubRunAttempt, ciRunUrl, } = (0, common_1.getGitHubContext)();
         const eqtyCli = (0, common_1.createEqtyCliRunner)(squashfsPath, useSudo);
         const embeddedOutputBlobFilenames = parseEmbeddedOutputBlobFilenames(embeddedOutputBlobInput);
+        if (signer === 'vcomp-notary') {
+            await (0, common_1.waitForNotaryReady)();
+        }
         // Set active DID (needed for signing in post step)
         core.info(`Setting active DID: ${signer}`);
         await eqtyCli(['did', 'set-active', signer]);
@@ -111293,9 +111324,7 @@ async function run() {
             '--input',
             inputCid,
             '--output',
-            [outputCid, slsaDsseCid, sigstoreBundleCid]
-                .filter((cid) => Boolean(cid))
-                .join(','),
+            outputCid,
         ]);
         const computationMetadata = {
             name: 'VBuild',

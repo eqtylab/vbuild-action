@@ -4,7 +4,12 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as zlib from 'zlib';
 import { sign as sigstoreSign } from 'sigstore';
-import { createDsseSlsaPredicateFromEnv, createEqtyCliRunner, getGitHubContext } from './common';
+import {
+  createDsseSlsaPredicateFromEnv,
+  createEqtyCliRunner,
+  getGitHubContext,
+  waitForNotaryReady,
+} from './common';
 
 // Audience expected by the public-good Fulcio instance; also the default used
 // by sigstore-js's CIContextProvider.
@@ -150,6 +155,10 @@ async function run(): Promise<void> {
 
     const eqtyCli = createEqtyCliRunner(squashfsPath, useSudo);
     const embeddedOutputBlobFilenames = parseEmbeddedOutputBlobFilenames(embeddedOutputBlobInput);
+
+    if (signer === 'vcomp-notary') {
+      await waitForNotaryReady();
+    }
 
     // Set active DID (needed for signing in post step)
     core.info(`Setting active DID: ${signer}`);
@@ -340,9 +349,7 @@ async function run(): Promise<void> {
       '--input',
       inputCid,
       '--output',
-      [outputCid, slsaDsseCid, sigstoreBundleCid]
-        .filter((cid): cid is string => Boolean(cid))
-        .join(','),
+      outputCid,
     ]);
     const computationMetadata = {
       name: 'VBuild',

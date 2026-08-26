@@ -3,7 +3,12 @@ import * as exec from '@actions/exec';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
-import { createEqtyCliRunner, getGitHubContext } from './common';
+import {
+  createEqtyCliRunner,
+  getGitHubContext,
+  VCOMP_NOTARY_URL,
+  waitForNotaryReady,
+} from './common';
 
 async function run(): Promise<void> {
   try {
@@ -44,13 +49,14 @@ async function run(): Promise<void> {
     fs.writeFileSync(`${process.cwd()}/.cidignore`, '.git/\n.cidignore\n');
 
     if (signer === 'vcomp-notary') {
+      await waitForNotaryReady();
       core.info('Creating vcomp-notary DID...');
       await eqtyCli([
         'did',
         'add',
         'v-comp-notary',
         '--url',
-        'http://127.0.0.1:8066',
+        VCOMP_NOTARY_URL,
         '--type',
         'secp256r1',
         signer,
