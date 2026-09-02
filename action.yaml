@@ -29,6 +29,15 @@ inputs:
   embedded-output-blobs:
     description: 'Optional list of output filenames to embed in the manifest (comma/newline-separated)'
     required: false
+outputs:
+  manifest-cid:
+    description: 'CID of the generated vbuild manifest'
+  rekor-log-index:
+    description: 'Rekor transparency-log index of the Sigstore-signed SLSA DSSE (empty unless sigstore: true and a bundle was created)'
+  rekor-log-id:
+    description: 'Rekor log (tree) ID for the entry, hex-encoded (empty unless sigstore: true)'
+  viewer-url:
+    description: 'URL to view the manifest in the VBuild viewer web app'
 runs:
   using: 'node20'
   main: 'dist/main/index.js'
