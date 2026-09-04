@@ -177,6 +177,9 @@ async function run(): Promise<void> {
 
     let slsaDsseCid: string | undefined;
     let sigstoreBundleCid: string | undefined;
+    let rekorLogIndex: string | undefined;
+    let rekorLogId: string | undefined;
+    let sigstoreBundlePath: string | undefined;
 
     if (slsaProvenance) {
       // Create SLSA attestation
@@ -257,6 +260,27 @@ async function run(): Promise<void> {
         }
         if (sigstoreBundle) {
           fs.writeFileSync(sigstoreBundleFile, JSON.stringify(sigstoreBundle, null, 2));
+          // Keep the standalone bundle so it can be uploaded with the artifact
+          // (enables `cosign verify-blob --bundle` against the transparency log).
+          sigstoreBundlePath = sigstoreBundleFile;
+
+          // Surface the Rekor transparency-log entry so callers can attach it
+          // to published artifacts (e.g. as a repository property).
+          const tlogEntry = (
+            sigstoreBundle as {
+              verificationMaterial?: {
+                tlogEntries?: Array<{ logIndex?: string | number; logId?: { keyId?: string } }>;
+              };
+            }
+          ).verificationMaterial?.tlogEntries?.[0];
+          if (tlogEntry) {
+            rekorLogIndex = String(tlogEntry.logIndex ?? '');
+            core.setOutput('rekor-log-index', rekorLogIndex);
+            if (tlogEntry.logId?.keyId) {
+              rekorLogId = Buffer.from(tlogEntry.logId.keyId, 'base64').toString('hex');
+              core.setOutput('rekor-log-id', rekorLogId);
+            }
+          }
 
           // Register Sigstore bundle
           sigstoreBundleCid = await eqtyCli([
@@ -377,11 +401,31 @@ async function run(): Promise<void> {
       fs.unlinkSync(tmpManifestFileWithSigstoreBundle);
     }
 
+    // Surface the final manifest CID so callers can record it on published
+    // artifacts (compute-only; the manifest itself is the uploaded artifact).
+    const manifestCid = await eqtyCli(['cid', 'compute', manifestFile]);
+    core.setOutput('manifest-cid', manifestCid);
+
+    // Also write a small companion file with these values and include it in the
+    // uploaded artifact, so a downstream job (which receives the artifact, not
+    // this post-step's outputs) can read them without parsing the manifest.
+    const outputsFile = 'vbuild-outputs.json';
+    fs.writeFileSync(
+      outputsFile,
+      JSON.stringify({
+        manifestCid,
+        rekorLogIndex: rekorLogIndex ?? null,
+        rekorLogId: rekorLogId ?? null,
+        sigstoreBundle: sigstoreBundlePath ?? null,
+      })
+    );
+
     // Generate viewer URL with base64-url-encoded gzipped manifest
     const manifestContent = fs.readFileSync(manifestFile);
     const gzipped = zlib.gzipSync(manifestContent);
     const base64Url = gzipped.toString('base64url');
     const viewerUrl = `https://vbuild-viewer.vercel.app#manifest=${base64Url}`;
+    core.setOutput('viewer-url', viewerUrl);
 
     // Add link to workflow summary
     await core.summary
@@ -394,7 +438,9 @@ async function run(): Promise<void> {
     // Upload manifest as artifact
     core.info('Uploading manifest artifact...');
     const artifactClient = new artifact.DefaultArtifactClient();
-    await artifactClient.uploadArtifact(artifactName, [manifestFile], '.');
+    const artifactFiles = [manifestFile, outputsFile];
+    if (sigstoreBundlePath) artifactFiles.push(sigstoreBundlePath);
+    await artifactClient.uploadArtifact(artifactName, artifactFiles, '.');
     core.info('Manifest uploaded successfully.');
 
     core.info('Post step completed. Output and computation registered successfully.');
