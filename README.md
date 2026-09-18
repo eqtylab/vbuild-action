@@ -4,6 +4,12 @@ A GitHub Action for capturing build provenance using EQTY Lab's integrity suite.
 
 A collection of example workflows using this action is here: [github.com/eqtylab/vbuild-examples](https://github.com/eqtylab/vbuild-examples)
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for notable changes and
+[CONTRIBUTING.md](CONTRIBUTING.md#changelog-and-releases) for PR and release
+instructions.
+
 ## What it does
 
 1. Computes a content identifier (CID) for your repository at the current commit
