@@ -1,0 +1,61 @@
+name: Build branches
+
+# Keeps a built copy of every source branch at build/<branch>: the branch's
+# latest commit plus the built dist/, so an unreleased branch can be tried as
+# `uses: eqtylab/vbuild-action@build/<branch>`. Force-updated on each push and
+# deleted with the branch. Never commit to build/ branches directly.
+
+on:
+  push:
+    branches:
+      - '**'
+      - '!build/**'
+      - '!release/**'
+  delete:
+
+permissions:
+  contents: write
+
+concurrency:
+  # Same key for a branch's pushes and its deletion (push refs are refs/heads/x,
+  # delete events give just x), so a delete can't race a build.
+  group: build-branch-${{ github.event_name == 'delete' && github.event.ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the action
+        uses: ./.github/actions/build
+
+      - name: Push build/${{ github.ref_name }}
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898+github-actions[bot]@users.noreply.github.com'
+          git add -f dist
+          git commit -q -m "build: $BRANCH at $GITHUB_SHA" -m "Built by the Build branches workflow; do not commit here."
+          git push --force origin "HEAD:refs/heads/build/$BRANCH"
+
+  delete:
+    if: github.event_name == 'delete' && github.event.ref_type == 'branch' && !startsWith(github.event.ref, 'build/') && !startsWith(github.event.ref, 'release/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Delete build/${{ github.event.ref }}
+        env:
+          BRANCH: ${{ github.event.ref }}
+        run: |
+          if git ls-remote --exit-code --heads origin "build/$BRANCH" >/dev/null; then
+            git push origin --delete "build/$BRANCH"
+          fi

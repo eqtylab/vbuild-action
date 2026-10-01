@@ -1,0 +1,105 @@
+name: Release
+
+# Builds dist/ and tags a release. Source branches don't carry dist/, so each
+# release tag points at a commit made here: the source commit plus the built
+# dist/. That commit isn't on any branch; the tag keeps it, and its parent is
+# the source commit, so `git log vX.Y.Z` shows the full history.
+#
+# Stable releases (see CONTRIBUTING.md, "Releasing"):
+#   1. Run Prepare release with the version; it opens a "Release vX.Y.Z" PR.
+#   2. Merge the PR. This workflow runs on that push to main, sees the new
+#      `## [X.Y.Z]` changelog section has no tag yet, and releases it.
+# Candidates (vX.Y.Z-rc.1) and re-runs: run this workflow by hand.
+#
+# Don't push release tags yourself: a tag without dist/ can't be used as an action.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - CHANGELOG.md
+  workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          Tag to create. Stable releases normally don't need this: run Prepare release and
+          merge its PR, and this workflow tags them on merge. Use this for candidates
+          (e.g. v0.15.0-rc.1, no changelog section needed) or to retry a stable release whose
+          `## [X.Y.Z]` section is already on the ref.
+        required: true
+      ref:
+        description: 'Source branch or commit to build from'
+        required: true
+        default: main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Pick the version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            version=$INPUT_VERSION
+          else
+            # Push to main: release the newest changelog section if it isn't tagged yet.
+            latest=$(grep -m1 -oE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | grep -oE '[0-9.]+[0-9]' || true)
+            if [ -z "$latest" ] || git rev-parse -q --verify "refs/tags/v$latest" >/dev/null; then
+              echo "No untagged release section in CHANGELOG.md; nothing to release."
+              exit 0
+            fi
+            version=v$latest
+          fi
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "::error::Version must look like v1.2.3 or v1.2.3-rc.1, got '$version'."
+            exit 1
+          }
+          if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+            echo "::error::Tag $version already exists."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check the changelog
+        if: steps.version.outputs.version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/check-changelog.sh "$VERSION"
+
+      - name: Build the action
+        if: steps.version.outputs.version
+        uses: ./.github/actions/build
+
+      - name: Commit dist/ and tag
+        if: steps.version.outputs.version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          source=$(git rev-parse HEAD)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898+github-actions[bot]@users.noreply.github.com'
+          git add -f dist
+          git commit -q -m "release: $VERSION" -m "Built from $source with dist/ included."
+          git tag -a "$VERSION" -m "vbuild-action $VERSION (built from $source)"
+          git push origin "refs/tags/$VERSION"
+          {
+            echo "### Released $VERSION"
+            echo "Built from \`$source\`; the tag points at \`$(git rev-parse HEAD)\`."
+            echo "Publish the GitHub release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/new?tag=$VERSION"
+          } >> "$GITHUB_STEP_SUMMARY"

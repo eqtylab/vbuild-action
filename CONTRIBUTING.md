@@ -1,5 +1,48 @@
 # Contributing to vbuild-action
 
+## Development
+
+The action is TypeScript in `src/`, bundled with [ncc](https://github.com/vercel/ncc)
+into `dist/`. **`dist/` is not committed on source branches**: CI builds it for release
+tags and for `build/<branch>` refs (see [Builds](#builds)), so diffs only show source.
+
+### Setup
+
+```sh
+npm ci
+npm run build                      # dist/main and dist/post
+npm run typecheck
+npm run format:check
+```
+
+### Tests
+
+- [Test Action](.github/workflows/test-action.yml) runs the action from the checkout
+  (`uses: ./`) in several configurations.
+
+Workflows that run the action from the checkout build it first with the local
+[build action](.github/actions/build/action.yml):
+
+```yaml
+steps:
+  - uses: actions/checkout@v4
+  - uses: ./.github/actions/build
+  - uses: ./
+    with: ...
+```
+
+### Builds
+
+- **Branches**: the [Build branches](.github/workflows/build-branches.yml) workflow pushes
+  each source branch's latest commit plus the built `dist/` to `build/<branch>`
+  (force-updated on every push, deleted with the branch), so unreleased work can be tried as
+  `uses: eqtylab/vbuild-action@build/<branch>`. Don't commit to `build/` branches.
+- **Releases**: the [Release](.github/workflows/release.yml) workflow builds `dist/`,
+  commits it on top of the chosen source commit and tags that commit. The release commit
+  isn't on any branch; the tag keeps it, and its parent is the source commit. Stable
+  releases are tagged automatically when a Prepare release PR merges; see
+  [Preparing a release](#preparing-a-release).
+
 ## Changelog and releases
 
 Maintain [CHANGELOG.md](CHANGELOG.md) as part of PR review and release
@@ -35,35 +78,44 @@ assign release versions or dates.
 
 ### Preparing a release
 
-Only plain `vX.Y.Z` tags get versioned changelog sections. Candidate and unofficial
-tags (for example, `v0.15.0-rc.1` or `v0.9.0-test`) keep their changes under
-`Unreleased`; put tag-specific notes in their GitHub releases.
+Releases are made by two workflows; nobody edits version headings or pushes tags by
+hand.
 
-1. Review `Unreleased` against changes since the previous stable tag. Move the
-   included changes into a new `## [X.Y.Z] - YYYY-MM-DD` section using the actual
-   release date. Keep `Unreleased` at the top and releases newest first, and
-   omit empty category headings.
-2. Match the heading to the intended `vX.Y.Z` tag. Add a comparison link from the
-   preceding stable tag and advance the `Unreleased` link to compare the new tag
-   with `main`. For example, for `v0.15.0` following `v0.14.0`:
+**Stable releases (`vX.Y.Z`):**
+
+1. Check that `Unreleased` covers everything since the previous stable tag and that
+   the action test results on `main` are green.
+2. Run [Prepare release](.github/workflows/prepare-release.yml) from the Actions tab
+   with the version, e.g. `v0.15.0`. It runs
+   [`scripts/release-changelog.mjs`](scripts/release-changelog.mjs), which moves the
+   `Unreleased` entries into `## [0.15.0] - <today>`, leaves `Unreleased` empty and
+   updates the comparison links, e.g.:
 
    ```markdown
    [Unreleased]: https://github.com/eqtylab/vbuild-action/compare/v0.15.0...main
    [0.15.0]: https://github.com/eqtylab/vbuild-action/compare/v0.14.0...v0.15.0
    ```
 
-3. Run `./scripts/check-changelog.sh vX.Y.Z` from the repository root before
-   tagging. Ensure any action source changes have their rebuilt `dist/` files
-   committed (`npm ci && npm run build`), and review the action test results.
-4. Merge the release preparation PR and push the tag at the intended commit on
-   `main`. The [Changelog workflow](.github/workflows/changelog.yml) checks for
-   the matching release heading on tag pushes, including manual runs on tags.
-   Candidate and unofficial tags skip the heading check. Verify the check passes
-   before publishing the GitHub release.
+   It then runs `./scripts/check-changelog.sh` and opens a **Release v0.15.0** PR
+   from `release/v0.15.0` with only that change. (The repository must allow GitHub
+   Actions to create pull requests: Settings → Actions → General.)
+3. Review the PR: the date, the entries, their order and the comparison links. Edit
+   the branch if anything needs fixing. Checks don't start on their own for PRs
+   opened by a workflow; if you want them, run Test Action on the `release/…` branch
+   from the Actions tab, or close and reopen the PR.
+4. Merge it. The [Release workflow](.github/workflows/release.yml) runs on that push
+   to `main`, sees the new `## [0.15.0]` section has no tag yet, re-checks the
+   heading, builds `dist/`, commits it and pushes `v0.15.0`. Its summary links to
+   publishing the GitHub release for the tag.
 
-The workflow checks the heading; reviewers verify dates, notes, ordering, and
-comparison links. This repository has no automated release publishing workflow,
-so the tag check does not itself block manual publication or use of a tag.
+**Candidates and unofficial tags** (for example `v0.15.0-rc.1` or `v0.9.0-test`)
+keep their changes under `Unreleased`; put tag-specific notes in their GitHub
+releases. Run the [Release workflow](.github/workflows/release.yml) by hand with the
+version and the ref to build from. Use the same manual run to retry a stable release
+whose section is already on `main`.
+
+Don't push release tags yourself: they would have no `dist/`, and the
+[Changelog workflow](.github/workflows/changelog.yml) fails any tag without one.
 
 Correct factual errors in published entries when needed, but retain history.
 If a release is withdrawn, append `[YANKED]` to its heading and explain why.

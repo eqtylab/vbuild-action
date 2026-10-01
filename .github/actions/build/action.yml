@@ -1,0 +1,26 @@
+name: Build vbuild-action
+description: >
+  Install dependencies and build dist/. dist/ isn't committed on source
+  branches, so workflows that run the action from a checkout (`uses: ./`) run
+  this first.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 20
+        cache: npm
+
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+
+    - name: Build
+      shell: bash
+      run: npm run build
+
+    # dist/ is self-contained (ncc bundles the dependencies). Remove node_modules
+    # so it doesn't end up in the repository input vbuild-action records.
+    - name: Remove node_modules
+      shell: bash
+      run: rm -rf node_modules

@@ -23,6 +23,14 @@ jobs:
       - name: Check script syntax
         run: bash -n scripts/check-changelog.sh
 
+      - name: Check the tag has a built dist/
+        if: github.ref_type == 'tag'
+        run: |
+          test -f dist/main/index.js && test -f dist/post/index.js || {
+            echo "::error::Tag ${{ github.ref_name }} has no built dist/, so it can't be used as an action. Create releases with the Release workflow."
+            exit 1
+          }
+
       - name: Check release heading
         if: github.ref_type == 'tag'
         env:

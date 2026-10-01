@@ -1,0 +1,89 @@
+name: Prepare release
+
+# Step 1 of 2 for a stable release (see CONTRIBUTING.md, "Releasing"):
+#   1. This workflow moves CHANGELOG.md's Unreleased entries into a section for
+#      the version and opens a "Release vX.Y.Z" PR with just that change.
+#   2. Merging that PR runs the Release workflow, which builds dist/ and pushes
+#      the vX.Y.Z tag. No manual tagging.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          Stable version to release, e.g. v0.15.0. Opens a "Release v0.15.0" PR that moves the
+          Unreleased changelog entries into a v0.15.0 section; review it (dates, notes, links)
+          and merge it, and the Release workflow then builds and tags v0.15.0.
+          For candidates (v0.15.0-rc.1), run the Release workflow directly instead.
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Prepare release takes a stable version like v0.15.0, got '$VERSION'. For candidates, run the Release workflow."
+            exit 1
+          }
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check the tag and branch are new
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+            echo "::error::Tag $VERSION already exists."
+            exit 1
+          fi
+          if git ls-remote --exit-code --heads origin "release/$VERSION" >/dev/null; then
+            echo "::error::Branch release/$VERSION already exists; merge or close its PR first."
+            exit 1
+          fi
+
+      - name: Move Unreleased into the release section
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          node scripts/release-changelog.mjs "$VERSION"
+          ./scripts/check-changelog.sh "$VERSION"
+
+      - name: Open the release PR
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898+github-actions[bot]@users.noreply.github.com'
+          git switch -c "release/$VERSION"
+          git commit -q -am "Release $VERSION"
+          git push -q origin "release/$VERSION"
+          body=$(cat <<BODY
+          Moves the \`Unreleased\` changelog entries into the \`$VERSION\` section.
+
+          Review the date, entries and comparison links, then merge. Merging runs the
+          [Release workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/release.yml), which builds \`dist/\` and
+          pushes the \`$VERSION\` tag.
+
+          Checks don't start on their own for PRs opened by this workflow; run Test Action
+          on \`release/$VERSION\` from the Actions tab, or close and reopen this PR, if you
+          want them.
+          BODY
+          )
+          url=$(gh pr create --base main --head "release/$VERSION" --title "Release $VERSION" --body "$body") || {
+            echo "::error::Pushed release/$VERSION but couldn't open the PR. Is 'Allow GitHub Actions to create and approve pull requests' enabled? Open it by hand: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...release/$VERSION?expand=1"
+            exit 1
+          }
+          echo "### Opened $url" >> "$GITHUB_STEP_SUMMARY"
