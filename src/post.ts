@@ -2,6 +2,7 @@ import * as core from '@actions/core';
 import * as artifact from '@actions/artifact';
 import * as os from 'os';
 import * as path from 'path';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as zlib from 'zlib';
 import { sign as sigstoreSign } from 'sigstore';
@@ -74,6 +75,96 @@ async function fetchIdentityTokenWithRetry(): Promise<string> {
       lastError
     )}`
   );
+}
+
+const REKOR_URL = 'https://rekor.sigstore.dev';
+
+// sigstore-js v4 hardcodes `fetchOnConflict: false`, so when its own HTTP retry
+// re-submits an entry whose first POST landed but whose response was lost,
+// Rekor answers 409 with the existing entry's UUID and signing fails. That
+// entry holds everything the bundle needs (our signature, certificate and
+// inclusion proof), so fetch it and rebuild the bundle in the same format
+// sigstore-js produces. Returns null if the entry can't be fetched or is not
+// for these DSSE bytes.
+async function recoverSigstoreBundle(conflict: string, dsseBytes: Buffer): Promise<unknown> {
+  const uuid = conflict.match(/UUID ([0-9a-f]+)/)?.[1];
+  if (!uuid) return null;
+
+  let entries: Record<string, RekorEntry> | null = null;
+  for (let attempt = 1; attempt <= 3 && !entries; attempt++) {
+    try {
+      const res = await fetch(`${REKOR_URL}/api/v1/log/entries/${uuid}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      entries = (await res.json()) as Record<string, RekorEntry>;
+    } catch (err) {
+      core.info(`Fetching Rekor entry ${uuid} failed (${describeError(err)}).`);
+      if (attempt < 3) await sleepRandom(1000, 3000);
+    }
+  }
+  const entry = entries ? Object.values(entries)[0] : undefined;
+  if (!entry) return null;
+
+  const body = JSON.parse(Buffer.from(entry.body, 'base64').toString('utf8')) as {
+    apiVersion: string;
+    kind: string;
+    spec: {
+      data: { hash: { algorithm: string; value: string } };
+      signature: { content: string; publicKey: { content: string } };
+    };
+  };
+  const dsseSha256 = crypto.createHash('sha256').update(dsseBytes).digest('hex');
+  if (body.kind !== 'hashedrekord' || body.spec.data.hash.value !== dsseSha256) return null;
+
+  const hexToBase64 = (hex: string) => Buffer.from(hex, 'hex').toString('base64');
+  const certificatePem = Buffer.from(body.spec.signature.publicKey.content, 'base64').toString();
+  const proof = entry.verification.inclusionProof;
+  return {
+    mediaType: 'application/vnd.dev.sigstore.bundle+json;version=0.2',
+    verificationMaterial: {
+      x509CertificateChain: {
+        certificates: [{ rawBytes: certificatePem.replace(/-----[A-Z ]+-----|\s/g, '') }],
+      },
+      tlogEntries: [
+        {
+          logIndex: String(entry.logIndex),
+          logId: { keyId: hexToBase64(entry.logID) },
+          kindVersion: { kind: body.kind, version: body.apiVersion },
+          integratedTime: String(entry.integratedTime),
+          inclusionPromise: { signedEntryTimestamp: entry.verification.signedEntryTimestamp },
+          inclusionProof: {
+            logIndex: String(proof.logIndex),
+            rootHash: hexToBase64(proof.rootHash),
+            treeSize: String(proof.treeSize),
+            hashes: proof.hashes.map(hexToBase64),
+            checkpoint: { envelope: proof.checkpoint },
+          },
+          canonicalizedBody: entry.body,
+        },
+      ],
+      timestampVerificationData: {},
+    },
+    messageSignature: {
+      messageDigest: { algorithm: 'SHA2_256', digest: hexToBase64(dsseSha256) },
+      signature: body.spec.signature.content,
+    },
+  };
+}
+
+interface RekorEntry {
+  body: string;
+  integratedTime: number;
+  logID: string;
+  logIndex: number;
+  verification: {
+    signedEntryTimestamp: string;
+    inclusionProof: {
+      checkpoint: string;
+      hashes: string[];
+      logIndex: number;
+      rootHash: string;
+      treeSize: number;
+    };
+  };
 }
 
 function sleepRandom(minMs: number, maxMs: number): Promise<void> {
@@ -431,20 +522,19 @@ async function run(): Promise<void> {
         core.info('Signing SLSA DSSE with Sigstore and uploading to Rekor...');
         const sigstoreBundleFile = 'sigstore-bundle.json';
         const slsaDsseBytes = fs.readFileSync(slsaDsseFile);
-        // sigstore-js v4 hardcodes `fetchOnConflict: false`, so a Rekor 409
-        // (which sigstore-js's own HTTP retry can trigger when the first
-        // POST landed but the response was lost) bubbles up as a fatal
-        // error. The entry exists in Rekor either way — skip our manifest
-        // bundle registration and continue.
         let sigstoreBundle: unknown;
         try {
           sigstoreBundle = await sigstoreSign(slsaDsseBytes, { tlogUpload: true });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (!msg.includes('equivalent entry already exists')) throw err;
-          core.warning(
-            `Sigstore signing reported a duplicate Rekor entry; skipping bundle registration. ${msg}`
-          );
+          core.info(`Sigstore signing reported a duplicate Rekor entry; recovering it. ${msg}`);
+          sigstoreBundle = await recoverSigstoreBundle(msg, slsaDsseBytes);
+          if (!sigstoreBundle) {
+            core.warning(
+              `Could not recover the existing Rekor entry; skipping bundle registration. ${msg}`
+            );
+          }
         }
         if (sigstoreBundle) {
           fs.writeFileSync(sigstoreBundleFile, JSON.stringify(sigstoreBundle, null, 2));
