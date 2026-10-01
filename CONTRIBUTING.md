@@ -18,7 +18,7 @@ npm run format:check
 ### Tests
 
 - [Test Action](.github/workflows/test-action.yml) runs the action from the checkout
-  (`uses: ./`) in several configurations.
+  (`uses: ./`) in several configurations, including chained jobs.
 
 Workflows that run the action from the checkout build it first with the local
 [build action](.github/actions/build/action.yml):

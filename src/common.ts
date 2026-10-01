@@ -53,9 +53,7 @@ export async function waitForNotaryReady(
     }
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  throw new Error(
-    `vcomp-notary not ready after ${timeoutMs / 1000}s (last: ${lastError})`
-  );
+  throw new Error(`vcomp-notary not ready after ${timeoutMs / 1000}s (last: ${lastError})`);
 }
 
 /**
@@ -272,4 +270,55 @@ function findLibPaths(nixStorePath: string): string {
 
   searchDir(nixStorePath);
   return libPaths.join(':');
+}
+
+// Name of the manifest file inside the uploaded artifact.
+export const MANIFEST_FILE = 'vbuild-manifest.json';
+
+/**
+ * Parse a comma/newline-separated list input into trimmed, non-empty,
+ * de-duplicated values (order preserved).
+ */
+export function parseListInput(input: string): string[] {
+  return Array.from(
+    new Set(
+      input
+        .split(/\r?\n|,/)
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0)
+    )
+  );
+}
+
+/**
+ * Name of the per-job manifest artifact: `artifact-name` suffixed with the job
+ * ID, so every job in a run gets a unique name and downstream jobs can find it
+ * via `parent-jobs`.
+ */
+export function jobArtifactName(artifactName: string, job: string): string {
+  return `${artifactName}-${job}`;
+}
+
+function toCidList(value: unknown): string[] {
+  const values = Array.isArray(value) ? value : value === undefined ? [] : [value];
+  return values
+    .filter((v): v is string => typeof v === 'string')
+    .map((v) => (v.startsWith('urn:cid:') ? v.slice('urn:cid:'.length) : v));
+}
+
+/**
+ * Return the terminal outputs of a manifest: outputs of ComputationRegistration
+ * statements that no other computation in the same manifest consumes. These are
+ * what a downstream job builds on; earlier ancestors stay reachable through the
+ * imported graph.
+ */
+export function findTerminalOutputCids(manifest: unknown): string[] {
+  const statements = Object.values(
+    (manifest as { statements?: Record<string, unknown> })?.statements ?? {}
+  ) as Array<{ '@type'?: string; input?: unknown; output?: unknown }>;
+  const computations = statements.filter((s) => s['@type'] === 'ComputationRegistration');
+
+  const consumed = new Set(computations.flatMap((s) => toCidList(s.input)));
+  const outputs = new Set(computations.flatMap((s) => toCidList(s.output)));
+  return Array.from(outputs).filter((cid) => !consumed.has(cid));
 }
