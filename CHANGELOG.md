@@ -22,6 +22,14 @@ record's original timezone; they are not verified GitHub publication dates.
 - A CI check requiring a changelog heading for official stable action tags,
   skipping candidate and unofficial tags.
 
+### Changed
+
+- **Breaking:** source branches no longer contain the built `dist/`, so they can't
+  be used as action refs. Release tags are built by the Release workflow and work
+  as before; to try an unreleased branch, use its CI-built copy,
+  `eqtylab/vbuild-action@build/<branch>`.
+  ([#19](https://github.com/eqtylab/vbuild-action/pull/19))
+
 ## [0.14.0] - 2026-09-05
 
 ### Added

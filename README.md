@@ -29,6 +29,16 @@ instructions.
     signer: vcomp-notary
 ```
 
+Reference a release tag (`vX.Y.Z`). Tags are built by CI and contain the compiled action;
+source branches don't. To try an unreleased branch, use its CI-built copy:
+
+```yaml
+- uses: eqtylab/vbuild-action@build/<branch>   # e.g. build/main
+```
+
+`build/<branch>` is rebuilt on every push to `<branch>`, so pin a release tag for anything
+you depend on.
+
 ## Inputs
 
 | Input           | Description                                                                | Required |

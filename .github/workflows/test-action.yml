@@ -16,6 +16,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Build the action
+        uses: ./.github/actions/build
+
       - name: Execute vbuild action
         uses: ./
         with:
@@ -37,6 +40,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Build the action
+        uses: ./.github/actions/build
 
       - name: Execute vbuild action with one embedded output blob
         uses: ./
@@ -61,6 +67,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Build the action
+        uses: ./.github/actions/build
 
       - name: Execute vbuild action with two embedded output blobs
         uses: ./

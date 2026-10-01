@@ -5,6 +5,7 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "ncc build src/main.ts -o dist/main && ncc build src/post.ts -o dist/post",
+    "typecheck": "tsc --noEmit -p .",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
