@@ -15,9 +15,12 @@ inputs:
     description: 'Hex-encoded secp256r1 private key (used when signer is "soft-key")'
     required: false
   artifact-name:
-    description: 'Name for the uploaded artifact'
+    description: 'Name of the run-wide manifest artifact (merged across jobs); each job also uploads its own manifest as "<artifact-name>-<job>"'
     required: false
     default: 'vbuild-manifest'
+  parent-jobs:
+    description: 'Optional list of job IDs in this run (comma/newline-separated) whose manifests are merged into this one; their outputs are linked as inputs to this build'
+    required: false
   slsa-provenance:
     description: 'Whether to create a SLSA provenance DSSE attestation'
     required: false

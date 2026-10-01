@@ -47,7 +47,8 @@ you depend on.
 | `signer`        | The DID to use for signing statements (see value options below)            | Yes      |
 | `sudo`          | Run all `eqty-cli` commands as `sudo eqty-cli` (default: `false`)          | No       |
 | `soft-key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
-| `artifact-name` | Name for the uploaded artifact (default: `vbuild-manifest`)                | No       |
+| `artifact-name` | Name of the run-wide manifest artifact (default: `vbuild-manifest`); each job's own manifest is uploaded as `<artifact-name>-<job>` | No       |
+| `parent-jobs`   | Comma/newline-separated job IDs in this run whose manifests are included in this one (see [Chaining jobs](#chaining-jobs)) | No       |
 | `slsa-provenance` | Create a SLSA provenance DSSE attestation (default: `false`)    | No       |
 | `sigstore`      | Sign/register a Sigstore bundle for the SLSA DSSE (default: `false`; requires `slsa-provenance: true`) | No       |
 | `embedded-output-blobs` | Optional comma/newline-separated list of output filenames to store and embed in the manifest | No       |
@@ -70,9 +71,12 @@ with:
 
 ## Outputs
 
-The action uploads one workflow artifact:
+The action uploads two workflow artifacts, each containing `vbuild-manifest.json`:
 
-- A manifest artifact (default name: `vbuild-manifest`) containing `vbuild-manifest.json`
+- `<artifact-name>` (default `vbuild-manifest`): the run-wide manifest. Every vbuild job in
+  the run merges its manifest into this artifact, so it holds the union of all of them.
+- `<artifact-name>-<job>` (for example `vbuild-manifest-build`): this job's own manifest,
+  used by downstream jobs via `parent-jobs`.
 
 A link to the VBuild Viewer is also added to the workflow summary, allowing you to visualize the manifest.
 
@@ -107,6 +111,64 @@ The action runs in two phases:
 1. **Main step**: Captures the repository state (input CID) before your build
 2. **Post step**: After all job steps complete, captures the build output and generates the manifest
 
+## Chaining jobs
+
+A single manifest can span several jobs in a workflow. Each job runs vbuild-action
+as usual, and a downstream job lists its upstream jobs in `parent-jobs`. (`parent-jobs`
+needs a release newer than v0.14.0; until one is out, use `@build/main`.)
+
+```yaml
+jobs:
+  preprocess:
+    runs-on: my-vbuild-runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: eqtylab/vbuild-action@vX.Y.Z
+        with:
+          output: data
+          signer: vcomp-notary
+      - run: make data
+
+  train:
+    needs: [preprocess]
+    runs-on: my-vbuild-runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: eqtylab/vbuild-action@vX.Y.Z
+        with:
+          output: model
+          signer: vcomp-notary
+          parent-jobs: preprocess
+      # Move the data between jobs however you like (artifacts, object storage, ...)
+      - run: make model
+```
+
+Each job builds on the manifests of the jobs in its `parent-jobs`, so the final job's
+manifest covers the whole chain. To chain jobs:
+
+- List each parent in both `needs:` and `parent-jobs`.
+- Use the same `artifact-name` for every job in the chain.
+- List several parents to fan in (`parent-jobs: preprocess-a, preprocess-b`), or give
+  several jobs the same parent to fan out.
+
+**Viewing the chain.** Every job adds a `VBuild Viewer (<artifact-name>)` summary to the
+run page, in the order the jobs finished. Earlier summaries only include the jobs that
+had finished by then, so scroll to the last summary with your `artifact-name` for the
+full manifest. Each summary says this above its link. When a chain fans out to several
+final jobs, the viewer shows a tab for each one's output. The run's `<artifact-name>`
+artifact holds the same full manifest.
+
+**Signing.** Enable `slsa-provenance` and `sigstore` on the final job only. Every job in
+a run has the same GitHub workflow identity, so signing earlier jobs only adds more
+public Rekor entries.
+
+**Limitations.**
+
+- Give independent chains in the same run different `artifact-name`s, so their
+  summaries and manifests stay separate.
+- Matrix jobs can't be used in `parent-jobs`, and matrix legs that run vbuild-action
+  need distinct `artifact-name`s.
+
 ## Required permissions
 
 If `sigstore: true`, your job must include:
@@ -120,4 +182,5 @@ permissions:
 
 The action uploads:
 
-- Manifest artifact: `<artifact-name>` (default: `vbuild-manifest`) containing `vbuild-manifest.json`
+- Run-wide manifest artifact: `<artifact-name>` (default: `vbuild-manifest`), containing `vbuild-manifest.json` merged across all vbuild jobs in the run
+- Per-job manifest artifact: `<artifact-name>-<job>`, containing this job's `vbuild-manifest.json`

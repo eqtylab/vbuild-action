@@ -89,3 +89,267 @@ jobs:
           echo "model-weights" > test-output-two-blobs/model.bin
           echo '{"tokenizer":"ok"}' > test-output-two-blobs/tokenizer.json
           echo "not-embedded" > test-output-two-blobs/notes.txt
+
+  chain-grandparent:
+    name: Chain Grandparent
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the action
+        uses: ./.github/actions/build
+
+      - name: Execute vbuild action
+        uses: ./
+        with:
+          output: chain-output-grandparent
+          signer: soft-key
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
+          artifact-name: test-vbuild-chain
+
+      - name: Produce build output
+        run: |
+          mkdir -p chain-output-grandparent
+          echo "from-chain-grandparent" > chain-output-grandparent/out.txt
+
+  chain-parent-a:
+    name: Chain Parent A (depth 2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [chain-grandparent]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the action
+        uses: ./.github/actions/build
+
+      - name: Execute vbuild action
+        uses: ./
+        with:
+          output: chain-output-a
+          signer: soft-key
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
+          artifact-name: test-vbuild-chain
+          parent-jobs: chain-grandparent
+
+      - name: Produce build output
+        run: |
+          mkdir -p chain-output-a
+          echo "from-chain-parent-a" > chain-output-a/out.txt
+
+  chain-parent-b:
+    name: Chain Parent B
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the action
+        uses: ./.github/actions/build
+
+      - name: Execute vbuild action
+        uses: ./
+        with:
+          output: chain-output-b
+          signer: soft-key
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
+          artifact-name: test-vbuild-chain
+
+      - name: Produce build output
+        run: |
+          mkdir -p chain-output-b
+          echo "from-chain-parent-b" > chain-output-b/out.txt
+
+  chain-final:
+    name: Chain Final (fan-in, SLSA + Sigstore)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [chain-parent-a, chain-parent-b]
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the action
+        uses: ./.github/actions/build
+
+      - name: Execute vbuild action
+        uses: ./
+        with:
+          output: chain-output-final
+          signer: soft-key
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
+          artifact-name: test-vbuild-chain
+          parent-jobs: chain-parent-a, chain-parent-b
+          slsa-provenance: true
+          sigstore: true
+
+      - name: Produce build output
+        run: |
+          mkdir -p chain-output-final
+          echo "from-chain-final" > chain-output-final/out.txt
+
+  chain-final-b:
+    name: Chain Final B (second final job, SLSA + Sigstore)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Same needs as chain-final so both final jobs publish the shared manifest at the same time.
+    needs: [chain-parent-a, chain-parent-b]
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the action
+        uses: ./.github/actions/build
+
+      - name: Execute vbuild action
+        uses: ./
+        with:
+          output: chain-output-final-b
+          signer: soft-key
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
+          artifact-name: test-vbuild-chain
+          parent-jobs: chain-parent-a
+          slsa-provenance: true
+          sigstore: true
+
+      - name: Produce build output
+        run: |
+          mkdir -p chain-output-final-b
+          echo "from-chain-final-b" > chain-output-final-b/out.txt
+
+  chain-verify:
+    name: Verify Chained Manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [chain-final, chain-final-b]
+    permissions:
+      actions: read
+    steps:
+      - name: Check the shared manifest was published once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          copies=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '[.artifacts[] | select(.name == "test-vbuild-chain")] | length')
+          echo "test-vbuild-chain copies: $copies"
+          test "$copies" -eq 1
+
+      - name: Download manifests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-vbuild-chain*
+          path: manifests
+
+      - name: Check lineage, attestations and shared manifest
+        shell: python
+        run: |
+          import base64
+          import hashlib
+          import json
+
+          def load(name):
+              with open(f"manifests/{name}/vbuild-manifest.json") as f:
+                  return json.load(f)
+
+          def cids(value):
+              values = value if isinstance(value, list) else [value]
+              return {v.removeprefix("urn:cid:") for v in values}
+
+          def computations(manifest):
+              return [s for s in manifest["statements"].values() if s["@type"] == "ComputationRegistration"]
+
+          def own_computation(manifest, parents):
+              inherited = {k for p in parents for k in p["statements"]}
+              own = [c for c in computations(manifest) if c["@id"] not in inherited]
+              assert len(own) == 1, f"expected one new computation, found {len(own)}"
+              return own[0]
+
+          def terminal_outputs(manifest):
+              cs = computations(manifest)
+              consumed = set().union(*(cids(c["input"]) for c in cs))
+              return set().union(*(cids(c["output"]) for c in cs)) - consumed
+
+          def metadata(manifest, subject):
+              for s in manifest["statements"].values():
+                  if s["@type"] == "MetadataRegistration" and s["subject"] == subject:
+                      blob = manifest["blobs"][s["metadata"].removeprefix("urn:cid:")]
+                      yield json.loads(base64.b64decode(blob))
+
+          def blobs_named(manifest, name):
+              return [
+                  s["subject"].removeprefix("urn:cid:")
+                  for s in manifest["statements"].values()
+                  if s["@type"] == "MetadataRegistration"
+                  and any(m.get("name") == name for m in metadata(manifest, s["subject"]))
+              ]
+
+          def contains(outer, inner, label):
+              for section in ("statements", "blobs", "contexts"):
+                  for key, value in inner.get(section, {}).items():
+                      assert outer[section].get(key) == value, f"{section} {key} from {label} missing or altered"
+
+          grandparent = load("test-vbuild-chain-chain-grandparent")
+          parent_a = load("test-vbuild-chain-chain-parent-a")
+          parent_b = load("test-vbuild-chain-chain-parent-b")
+          final = load("test-vbuild-chain-chain-final")
+          final_b = load("test-vbuild-chain-chain-final-b")
+          shared = load("test-vbuild-chain")
+
+          # Lineage: each job's manifest carries its ancestors unchanged.
+          contains(parent_a, grandparent, "grandparent in parent A")
+          for name, ancestor in [("grandparent", grandparent), ("parent-a", parent_a), ("parent-b", parent_b)]:
+              contains(final, ancestor, f"{name} in final")
+
+          computation_a = own_computation(parent_a, [grandparent])
+          assert terminal_outputs(grandparent) <= cids(computation_a["input"]), "grandparent output not linked into parent A"
+
+          computation_final = own_computation(final, [grandparent, parent_a, parent_b])
+          inputs = cids(computation_final["input"])
+          parent_outputs = terminal_outputs(parent_a) | terminal_outputs(parent_b)
+          assert parent_outputs <= inputs, f"parent outputs {parent_outputs} not linked as inputs {inputs}"
+          assert not (terminal_outputs(grandparent) & inputs), "grandparent output linked directly into final job"
+          parent_jobs = [m.get("parentJobs") for m in metadata(final, computation_final["@id"])]
+          assert ["chain-parent-a", "chain-parent-b"] in parent_jobs, f"unexpected parentJobs metadata: {parent_jobs}"
+
+          # Only the final job attests: its SLSA subject is its output, and its
+          # Sigstore bundle signs exactly that DSSE.
+          for name, manifest in [("grandparent", grandparent), ("parent-a", parent_a), ("parent-b", parent_b)]:
+              assert not blobs_named(manifest, "SLSA Attestation"), f"{name} unexpectedly has an SLSA attestation"
+          [slsa] = blobs_named(final, "SLSA Attestation")
+          [bundle] = blobs_named(final, "Sigstore Bundle")
+          dsse = base64.b64decode(final["blobs"][slsa])
+          statement = json.loads(base64.b64decode(json.loads(dsse)["payload"]))
+          assert {s["digest"]["cid"] for s in statement["subject"]} == cids(computation_final["output"]), "SLSA subject is not the final output"
+          digest = json.loads(base64.b64decode(final["blobs"][bundle]))["messageSignature"]["messageDigest"]["digest"]
+          assert digest == base64.b64encode(hashlib.sha256(dsse).digest()).decode(), "Sigstore bundle does not sign the SLSA DSSE"
+
+          # Both final jobs attest their own output.
+          computation_final_b = own_computation(final_b, [grandparent, parent_a])
+          [slsa_b] = blobs_named(final_b, "SLSA Attestation")
+          [bundle_b] = blobs_named(final_b, "Sigstore Bundle")
+          dsse_b = base64.b64decode(final_b["blobs"][slsa_b])
+          statement_b = json.loads(base64.b64decode(json.loads(dsse_b)["payload"]))
+          assert {s["digest"]["cid"] for s in statement_b["subject"]} == cids(computation_final_b["output"]), "final B SLSA subject is not its output"
+          digest_b = json.loads(base64.b64decode(final_b["blobs"][bundle_b]))["messageSignature"]["messageDigest"]["digest"]
+          assert digest_b == base64.b64encode(hashlib.sha256(dsse_b).digest()).decode(), "final B Sigstore bundle does not sign its SLSA DSSE"
+
+          # The shared artifact is the union of every job's manifest, including both final jobs.
+          for name, manifest in [("grandparent", grandparent), ("parent-a", parent_a), ("parent-b", parent_b), ("final", final), ("final-b", final_b)]:
+              contains(shared, manifest, f"{name} in shared")
+
+          print(f"OK: shared manifest has {len(shared['statements'])} statements, final inputs {sorted(inputs)}")

@@ -18,6 +18,14 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ### Added
 
+- `parent-jobs` input to chain jobs in a workflow into a single manifest: each
+  listed job's manifest is downloaded from the current run and imported, and its
+  final outputs are linked as inputs to this job's computation.
+  ([#19](https://github.com/eqtylab/vbuild-action/pull/19))
+- Each job also uploads its own manifest as `<artifact-name>-<job>`, and merges
+  it into the `<artifact-name>` artifact, which now holds the union of every
+  vbuild job's manifest in the run.
+  ([#19](https://github.com/eqtylab/vbuild-action/pull/19))
 - A changelog and contributor instructions for documenting PRs and releases.
 - A CI check requiring a changelog heading for official stable action tags,
   skipping candidate and unofficial tags.

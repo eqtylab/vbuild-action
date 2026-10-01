@@ -1,14 +1,71 @@
 import * as core from '@actions/core';
+import * as artifact from '@actions/artifact';
 import * as exec from '@actions/exec';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import {
   createEqtyCliRunner,
+  findTerminalOutputCids,
   getGitHubContext,
+  MANIFEST_FILE,
+  jobArtifactName,
+  parseListInput,
   VCOMP_NOTARY_URL,
   waitForNotaryReady,
 } from './common';
+
+/**
+ * Download the manifest artifact published by each parent job in this run.
+ * Returns the local path of each parent's manifest, keyed by job ID.
+ */
+async function downloadParentManifests(
+  parentJobs: string[],
+  artifactName: string
+): Promise<Map<string, string>> {
+  const downloadRoot = fs.mkdtempSync(
+    path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'vbuild-parents-')
+  );
+  const artifactClient = new artifact.DefaultArtifactClient();
+  const manifests = new Map<string, string>();
+
+  for (const job of parentJobs) {
+    const name = jobArtifactName(artifactName, job);
+    core.info(`Downloading manifest artifact ${name} from parent job ${job}...`);
+
+    let parentArtifact: artifact.Artifact;
+    try {
+      ({ artifact: parentArtifact } = await artifactClient.getArtifact(name));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Could not find manifest artifact ${name} for parent job ${job}. Ensure ${job} is listed in ` +
+          `this job's \`needs:\`, runs vbuild-action, and uses the same \`artifact-name\`. (${msg})`
+      );
+    }
+
+    if (!parentArtifact.digest) {
+      core.warning(`Manifest artifact ${name} has no digest; skipping download integrity check.`);
+    }
+
+    const downloadPath = path.join(downloadRoot, job);
+    const { digestMismatch } = await artifactClient.downloadArtifact(parentArtifact.id, {
+      path: downloadPath,
+      expectedHash: parentArtifact.digest,
+    });
+    if (digestMismatch) {
+      throw new Error(`Digest mismatch downloading manifest artifact ${name}.`);
+    }
+
+    const manifestPath = path.join(downloadPath, MANIFEST_FILE);
+    if (!fs.existsSync(manifestPath)) {
+      throw new Error(`Manifest artifact ${name} does not contain ${MANIFEST_FILE}.`);
+    }
+    manifests.set(job, manifestPath);
+  }
+
+  return manifests;
+}
 
 async function run(): Promise<void> {
   try {
@@ -23,9 +80,19 @@ async function run(): Promise<void> {
     const slsaProvenance = core.getBooleanInput('slsa-provenance');
     const sigstore = core.getBooleanInput('sigstore');
     const useSudo = core.getBooleanInput('sudo');
+    const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
+    const parentJobs = parseListInput(core.getInput('parent-jobs'));
 
     if (sigstore && !slsaProvenance) {
       throw new Error('Input `sigstore` requires `slsa-provenance` to be true.');
+    }
+
+    const invalidParentJobs = parentJobs.filter((job) => !/^[A-Za-z0-9_-]+$/.test(job));
+    if (invalidParentJobs.length > 0) {
+      throw new Error(
+        `Invalid job ID(s) in \`parent-jobs\`: ${invalidParentJobs.join(', ')}. ` +
+          'Job IDs may only contain letters, digits, `_` and `-`; separate them with commas or newlines.'
+      );
     }
 
     // Setup eqty-cli
@@ -106,10 +173,30 @@ async function run(): Promise<void> {
       inputMetadataFile,
     ]);
 
+    // Import parent job manifests so their statements and blobs are carried
+    // into this job's generated manifest, and record their terminal outputs as inputs to this
+    // job's computation.
+    const parentOutputCids: string[] = [];
+    if (parentJobs.length > 0) {
+      const downloaded = await downloadParentManifests(parentJobs, artifactName);
+      for (const [job, manifestPath] of downloaded) {
+        await eqtyCli(['manifest', 'import', '--file', manifestPath]);
+        const outputCids = findTerminalOutputCids(
+          JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+        );
+        if (outputCids.length === 0) {
+          throw new Error(`Manifest from parent job ${job} has no computation outputs to link.`);
+        }
+        core.info(`Linking outputs of parent job ${job}: ${outputCids.join(', ')}`);
+        parentOutputCids.push(...outputCids);
+      }
+    }
+
     // Save state for post step
     core.saveState('extractDir', extractDir);
     core.saveState('inputCid', inputCid);
     core.saveState('signer', signer);
+    core.saveState('parentOutputCids', JSON.stringify(parentOutputCids));
 
     core.info('Main step completed. Input registered successfully.');
   } catch (error) {

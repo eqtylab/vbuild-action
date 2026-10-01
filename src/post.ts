@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
 import * as artifact from '@actions/artifact';
+import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as zlib from 'zlib';
@@ -8,6 +9,9 @@ import {
   createDsseSlsaPredicateFromEnv,
   createEqtyCliRunner,
   getGitHubContext,
+  MANIFEST_FILE,
+  jobArtifactName,
+  parseListInput,
   waitForNotaryReady,
 } from './common';
 
@@ -15,6 +19,11 @@ import {
 // by sigstore-js's CIContextProvider.
 const OIDC_TOKEN_AUDIENCE = 'sigstore';
 const OIDC_TOKEN_MAX_ATTEMPTS = 5;
+
+const SHARED_MANIFEST_MAX_ATTEMPTS = 5;
+const VIEWER_URL = 'https://vbuild-viewer.vercel.app';
+// GitHub drops a step summary larger than 1 MiB; leave room for the text around the link.
+const MAX_SUMMARY_LINK_LENGTH = 1_000_000;
 
 // Render an error and its full `cause` chain. sigstore-js wraps the real
 // failure (e.g. the network error behind "error retrieving identity token") in
@@ -67,13 +76,181 @@ async function fetchIdentityTokenWithRetry(): Promise<string> {
   );
 }
 
-function parseEmbeddedOutputBlobFilenames(input: string): Set<string> {
-  return new Set(
-    input
-      .split(/\r?\n|,/)
-      .map((value) => value.trim())
-      .filter((value) => value.length > 0)
+function sleepRandom(minMs: number, maxMs: number): Promise<void> {
+  const ms = minMs + Math.random() * (maxMs - minMs);
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Every artifact named `name` in this run, newest first. Concurrent uploads can leave more than one
+// artifact with the same name.
+async function listCopies(
+  client: artifact.ArtifactClient,
+  name: string
+): Promise<artifact.Artifact[]> {
+  const { artifacts } = await client.listArtifacts();
+  return artifacts.filter((a) => a.name === name).sort((a, b) => b.id - a.id);
+}
+
+const sameIds = (a: artifact.Artifact[], b: artifact.Artifact[]) =>
+  a.length === b.length && a.every((copy, i) => copy.id === b[i].id);
+
+// Another job deleted the artifact between our listing it and downloading it.
+class ArtifactGoneError extends Error {}
+
+async function downloadManifest(
+  client: artifact.ArtifactClient,
+  found: artifact.Artifact,
+  dir: string
+): Promise<string | null> {
+  try {
+    await client.downloadArtifact(found.id, { path: dir, expectedHash: found.digest });
+  } catch (err) {
+    // Deleted before the download looked it up (ArtifactNotFoundError) or while
+    // it was fetching the download URL (a 404).
+    if (
+      err instanceof artifact.ArtifactNotFoundError ||
+      /\(404\)|not found/i.test(err instanceof Error ? err.message : String(err))
+    ) {
+      throw new ArtifactGoneError(`Artifact ${found.name} (${found.id}) is gone.`);
+    }
+    throw err;
+  }
+  const manifestPath = path.join(dir, MANIFEST_FILE);
+  return fs.existsSync(manifestPath) ? manifestPath : null;
+}
+
+function statementIds(manifestPath: string): string[] {
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  return Object.keys(manifest.statements ?? {});
+}
+
+/**
+ * Merge this job's manifest into the run-wide `artifact-name` artifact, so that
+ * artifact always holds the union of every job's manifest in the run.
+ *
+ * Artifacts are immutable, so this downloads the current shared manifest,
+ * merges ours in, deletes the old artifact and uploads the merged one. There is
+ * no atomic compare-and-swap, so concurrent jobs are handled optimistically:
+ * retry if the shared artifact changed while merging or the upload collides,
+ * then re-check after a random delay that our statements survived. Racing
+ * uploads can briefly leave several copies of the shared artifact (or none,
+ * between another job's delete and upload); every copy is merged in, so the
+ * next attempt consolidates them into one. Children never read the shared
+ * artifact (they use the per-job artifacts), so a lost update here only
+ * affects the run-wide view.
+ */
+async function publishSharedManifest(
+  client: artifact.ArtifactClient,
+  name: string,
+  ownManifest: string,
+  ownOutputs: Record<string, unknown>,
+  sigstoreBundlePath: string | undefined,
+  eqtyCli: (args: string[]) => Promise<string>
+): Promise<string | null> {
+  const workRoot = fs.mkdtempSync(
+    path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'vbuild-shared-')
   );
+  const ownStatements = statementIds(ownManifest);
+
+  for (let attempt = 1; attempt <= SHARED_MANIFEST_MAX_ATTEMPTS; attempt++) {
+    const dir = fs.mkdtempSync(path.join(workRoot, 'attempt-'));
+    let copies = await listCopies(client, name);
+    if (copies.length === 0 && attempt > 1) {
+      // Another job may be between deleting and re-uploading the shared artifact; don't
+      // replace its union with our manifest alone.
+      await sleepRandom(1000, 5000);
+      copies = await listCopies(client, name);
+    }
+
+    const merged = path.join(dir, MANIFEST_FILE);
+    fs.copyFileSync(ownManifest, merged);
+    let copyGone = false;
+    for (const copy of copies) {
+      const copyDir = path.join(dir, `copy-${copy.id}`);
+      let copyManifest: string | null;
+      try {
+        copyManifest = await downloadManifest(client, copy, copyDir);
+      } catch (err) {
+        if (!(err instanceof ArtifactGoneError)) throw err;
+        copyGone = true;
+        break;
+      }
+      if (copyManifest) {
+        const next = path.join(dir, `merged-${copy.id}.json`);
+        await eqtyCli(['manifest', 'merge', merged, copyManifest, '--out', next]);
+        fs.renameSync(next, merged);
+      }
+    }
+    // Another job replaced the shared artifact while we were downloading it.
+    if (copyGone) {
+      core.info(`Shared manifest ${name} changed while downloading; retrying.`);
+      await sleepRandom(1000, 5000);
+      continue;
+    }
+
+    const files = [merged];
+    const outputs = path.join(dir, 'vbuild-outputs.json');
+    const manifestCid = await eqtyCli(['cid', 'compute', merged]);
+    fs.writeFileSync(outputs, JSON.stringify({ ...ownOutputs, manifestCid }));
+    files.push(outputs);
+    if (sigstoreBundlePath) {
+      const bundle = path.join(dir, path.basename(sigstoreBundlePath));
+      fs.copyFileSync(sigstoreBundlePath, bundle);
+      files.push(bundle);
+    }
+
+    // Retry if another job replaced the shared artifact while we were merging.
+    if (!sameIds(await listCopies(client, name), copies)) {
+      core.info(`Shared manifest ${name} changed while merging; retrying.`);
+      await sleepRandom(1000, 5000);
+      continue;
+    }
+
+    // Delete every copy we merged (deleteArtifact removes the newest copy by name).
+    const mergedIds = new Set(copies.map((copy) => copy.id));
+    let deletedUnmerged = false;
+    for (let i = 0; i < copies.length && !deletedUnmerged; i++) {
+      const { id } = await client.deleteArtifact(name);
+      deletedUnmerged = !mergedIds.has(id);
+    }
+    if (deletedUnmerged) {
+      core.warning(`Deleted a shared manifest ${name} copy that was not merged; retrying.`);
+      continue;
+    }
+
+    try {
+      await client.uploadArtifact(name, files, dir);
+    } catch (err) {
+      core.info(`Upload of shared manifest ${name} failed (${describeError(err)}); retrying.`);
+      await sleepRandom(1000, 5000);
+      continue;
+    }
+
+    // Check that a concurrent job didn't overwrite our update or upload a second copy.
+    await sleepRandom(2000, 5000);
+    const published = await listCopies(client, name);
+    if (published.length > 1) {
+      core.info(`Found ${published.length} copies of shared manifest ${name}; merging them.`);
+      continue;
+    }
+    // If it's already gone, another job replaced it: fall through and retry.
+    const publishedManifest =
+      published.length === 1
+        ? await downloadManifest(client, published[0], path.join(dir, 'published')).catch((err) => {
+            if (err instanceof ArtifactGoneError) return null;
+            throw err;
+          })
+        : null;
+    if (publishedManifest) {
+      const publishedStatements = new Set(statementIds(publishedManifest));
+      if (ownStatements.every((id) => publishedStatements.has(id))) {
+        return publishedManifest;
+      }
+    }
+    core.info(`Shared manifest ${name} was overwritten by another job; retrying.`);
+  }
+
+  return null;
 }
 
 function findOutputFilesMatchingNames(outputPath: string, filenames: Set<string>): string[] {
@@ -115,6 +292,7 @@ async function run(): Promise<void> {
     const extractDir = core.getState('extractDir');
     const inputCid = core.getState('inputCid');
     const signer = core.getState('signer');
+    const parentOutputCids: string[] = JSON.parse(core.getState('parentOutputCids') || '[]');
 
     // Check if main step completed successfully
     if (!extractDir || !inputCid || !signer) {
@@ -125,6 +303,7 @@ async function run(): Promise<void> {
     // Get inputs
     const output = core.getInput('output', { required: true });
     const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
+    const parentJobs = parseListInput(core.getInput('parent-jobs'));
     const slsaProvenance = core.getBooleanInput('slsa-provenance');
     const sigstore = core.getBooleanInput('sigstore');
     const useSudo = core.getBooleanInput('sudo');
@@ -154,7 +333,7 @@ async function run(): Promise<void> {
     } = getGitHubContext();
 
     const eqtyCli = createEqtyCliRunner(squashfsPath, useSudo);
-    const embeddedOutputBlobFilenames = parseEmbeddedOutputBlobFilenames(embeddedOutputBlobInput);
+    const embeddedOutputBlobFilenames = new Set(parseListInput(embeddedOutputBlobInput));
 
     if (signer === 'vcomp-notary') {
       await waitForNotaryReady();
@@ -343,11 +522,12 @@ async function run(): Promise<void> {
 
     // Create computation statement for build
     core.info(`Creating computation statement with output: ${output}`);
+    const computationInputs = Array.from(new Set([inputCid, ...parentOutputCids]));
     const computeUrn = await eqtyCli([
       'integrity',
       'add-computation-statement',
       '--input',
-      inputCid,
+      computationInputs.join(','),
       '--output',
       outputCid,
     ]);
@@ -363,6 +543,7 @@ async function run(): Promise<void> {
       githubRunId,
       githubRunAttempt,
       ciRunUrl,
+      ...(parentJobs.length > 0 ? { parentJobs } : {}),
     };
     const computationMetadataFile = 'computation-metadata.json';
     fs.writeFileSync(computationMetadataFile, JSON.stringify(computationMetadata));
@@ -376,7 +557,7 @@ async function run(): Promise<void> {
     ]);
 
     // Generate manifest
-    const manifestFile = 'vbuild-manifest.json';
+    const manifestFile = MANIFEST_FILE;
     core.info('Generating manifest...');
     await eqtyCli(['manifest', 'generate', '--file', manifestFile]);
 
@@ -427,28 +608,110 @@ async function run(): Promise<void> {
       })
     );
 
-    // Generate viewer URL with base64-url-encoded gzipped manifest
-    const manifestContent = fs.readFileSync(manifestFile);
-    const gzipped = zlib.gzipSync(manifestContent);
-    const base64Url = gzipped.toString('base64url');
-    const viewerUrl = `https://vbuild-viewer.vercel.app#manifest=${base64Url}`;
-    core.setOutput('viewer-url', viewerUrl);
-
-    // Add link to workflow summary
-    await core.summary
-      .addHeading('VBuild Viewer', 3)
-      .addRaw('Copy the URL below and paste it in your browser:')
-      .addEOL()
-      .addCodeBlock(viewerUrl)
-      .write();
-
-    // Upload manifest as artifact
-    core.info('Uploading manifest artifact...');
+    // Upload this job's manifest as its own artifact; downstream jobs import
+    // it from here via `parent-jobs`.
+    const jobArtifact = jobArtifactName(artifactName, ciJob);
+    core.info(`Uploading manifest artifact ${jobArtifact}...`);
     const artifactClient = new artifact.DefaultArtifactClient();
     const artifactFiles = [manifestFile, outputsFile];
     if (sigstoreBundlePath) artifactFiles.push(sigstoreBundlePath);
-    await artifactClient.uploadArtifact(artifactName, artifactFiles, '.');
+    await artifactClient.uploadArtifact(jobArtifact, artifactFiles, '.');
     core.info('Manifest uploaded successfully.');
+
+    // Merge it into the run-wide artifact. This job's own artifact is already
+    // uploaded, so a failure here only warns.
+    core.info(`Merging manifest into shared artifact ${artifactName}...`);
+    let sharedManifest: string | null = null;
+    try {
+      sharedManifest = await publishSharedManifest(
+        artifactClient,
+        artifactName,
+        manifestFile,
+        JSON.parse(fs.readFileSync(outputsFile, 'utf8')),
+        sigstoreBundlePath,
+        eqtyCli
+      );
+      if (sharedManifest) {
+        core.info('Shared manifest updated successfully.');
+      } else {
+        core.warning(
+          `Could not update shared manifest artifact ${artifactName} after ` +
+            `${SHARED_MANIFEST_MAX_ATTEMPTS} attempts; this job's manifest is in ${jobArtifact}.`
+        );
+      }
+    } catch (err) {
+      core.warning(
+        `Could not update shared manifest artifact ${artifactName}: ${describeError(err)}. ` +
+          `This job's manifest is in ${jobArtifact}.`
+      );
+    }
+
+    // Link the summary to the merged manifest, which holds every vbuild job in
+    // the run that finished before this one. GitHub drops a step summary over
+    // 1 MiB, so fall back to this job's own manifest, then to no link at all.
+    const viewerLink = (file: string) => {
+      const url = `${VIEWER_URL}#manifest=${zlib.gzipSync(fs.readFileSync(file)).toString('base64url')}`;
+      return url.length <= MAX_SUMMARY_LINK_LENGTH ? { file, url } : null;
+    };
+    const link = (sharedManifest ? viewerLink(sharedManifest) : null) ?? viewerLink(manifestFile);
+    if (link) core.setOutput('viewer-url', link.url);
+
+    // Each job writes its own summary, listed in the order jobs finished, so in
+    // a run with several vbuild jobs only the last summary has every job.
+    const jobCount = (file: string) =>
+      Object.values(
+        (
+          JSON.parse(fs.readFileSync(file, 'utf8')) as {
+            statements?: Record<string, { '@type'?: string }>;
+          }
+        ).statements ?? {}
+      ).filter((statement) => statement['@type'] === 'ComputationRegistration').length;
+    // Name the run-wide manifest, so independent chains (different
+    // `artifact-name`s) in one run can be told apart.
+    const heading = `VBuild Viewer (${artifactName})`;
+    const summary = core.summary.addHeading(heading, 3);
+    if (!link) {
+      // Point to the merged artifact if this job got into it, else its own.
+      const downloadArtifact = sharedManifest ? artifactName : jobArtifact;
+      core.warning(
+        `The manifest is too large for a viewer link in the job summary. Open ${MANIFEST_FILE} ` +
+          `from the ${downloadArtifact} artifact in the VBuild Viewer instead.`
+      );
+      await summary
+        .addRaw(
+          `<p><strong>The manifest is too large to include here.</strong> This usually means the ` +
+            `build input or output contains files the build doesn't need, such as:</p><ul>` +
+            `<li>dependencies, like <code>node_modules</code>, <code>vendor</code> or <code>.venv</code></li>` +
+            `<li>build output, like <code>dist</code>, <code>build</code> or <code>target</code></li>` +
+            `<li>caches, like <code>.cache</code>, <code>__pycache__</code> or <code>.gradle</code></li>` +
+            `</ul>` +
+            `<p>To view it:</p><ol>` +
+            `<li>Download the <code>${downloadArtifact}</code> artifact from the Artifacts ` +
+            `section at the bottom of this run's summary page.</li>` +
+            `<li>Unzip it.</li>` +
+            `<li>Open the <a href="${VIEWER_URL}">VBuild Viewer</a>, choose Upload Manifest and ` +
+            `select <code>${MANIFEST_FILE}</code>.</li></ol>`,
+          true
+        )
+        .write();
+    } else {
+      const count = jobCount(link.file);
+      if (parentJobs.length > 0 || count > 1) {
+        summary.addRaw(
+          `<p><strong>Scroll to the last ${heading} summary on this page for the full manifest.</strong> ` +
+            `Summaries are listed in the order jobs finished, and each link includes the jobs using ` +
+            `<code>${artifactName}</code> ` +
+            `that had finished by then. This link has ${count} job${count === 1 ? '' : 's'}, ` +
+            `so it is the full manifest only if this is the last summary.</p>`,
+          true
+        );
+      }
+      await summary
+        .addRaw('Copy the URL below and paste it in your browser:')
+        .addEOL()
+        .addCodeBlock(link.url)
+        .write();
+    }
 
     core.info('Post step completed. Output and computation registered successfully.');
   } catch (error) {
