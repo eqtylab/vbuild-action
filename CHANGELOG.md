@@ -38,6 +38,13 @@ record's original timezone; they are not verified GitHub publication dates.
   `eqtylab/vbuild-action@build/<branch>`.
   ([#19](https://github.com/eqtylab/vbuild-action/pull/19))
 
+### Fixed
+
+- Keep the Sigstore bundle in the manifest when Rekor reports a duplicate entry
+  after sigstore-js retries an upload: the bundle is rebuilt from the existing
+  Rekor entry instead of being skipped.
+  ([#19](https://github.com/eqtylab/vbuild-action/pull/19))
+
 ## [0.14.0] - 2026-09-05
 
 ### Added
