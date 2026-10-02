@@ -10,7 +10,10 @@ import {
   createDsseSlsaPredicateFromEnv,
   createEqtyCliRunner,
   getGitHubContext,
+  LinkMode,
   MANIFEST_FILE,
+  OUTPUTS_FILE,
+  ParentLink,
   jobArtifactName,
   parseListInput,
   waitForNotaryReady,
@@ -344,6 +347,114 @@ async function publishSharedManifest(
   return null;
 }
 
+// A cold first link can take the service a GitHub lookup and a Key Vault
+// signature.
+const LINK_SERVICE_TIMEOUT_MS = 30_000;
+// The service answers 429 or 503 with Retry-After when it is busy; retry a
+// couple of times, waiting no more than this in all.
+const LINK_SERVICE_ATTEMPTS = 3;
+const LINK_SERVICE_MAX_WAIT_S = 30;
+
+// The audience the link service accepts OIDC tokens for.
+const LINK_SERVICE_AUDIENCE = 'vbuild-link-service';
+
+/**
+ * Ask the cluster's link service for a short viewer link to the run-wide
+ * manifest artifact `artifactName`. The job proves which repository and run it
+ * is with a GitHub Actions OIDC token for the service's audience, so it needs
+ * `permissions: id-token: write`; its GITHUB_TOKEN is never sent.
+ * Returns null, with a warning, if there is no service or anything fails: the
+ * caller then embeds the manifest in the link instead.
+ */
+async function createServiceLink(serviceUrl: string, artifactName: string): Promise<string | null> {
+  let url: URL;
+  try {
+    url = new URL(serviceUrl);
+  } catch {
+    core.warning(`Link service URL ${serviceUrl} is not a URL; embedding the manifest.`);
+    return null;
+  }
+  // The token is only good for the link service, but still only send it over
+  // HTTPS, or plain HTTP to a Service inside the cluster.
+  const inCluster = /\.svc(\.cluster\.local)?$/.test(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && inCluster)) {
+    core.warning(
+      `Link service URL ${serviceUrl} must use https:// (or http:// to a cluster Service); ` +
+        'embedding the manifest.'
+    );
+    return null;
+  }
+  let idToken: string;
+  try {
+    idToken = await core.getIDToken(LINK_SERVICE_AUDIENCE);
+  } catch (err) {
+    core.warning(
+      `Could not get a GitHub OIDC token for the link service (${describeError(err)}). ` +
+        'Short links need `permissions: id-token: write` on the job; embedding the manifest instead.'
+    );
+    return null;
+  }
+  try {
+    let waited = 0;
+    for (let attempt = 1; ; attempt++) {
+      const res = await fetch(`${serviceUrl.replace(/\/+$/, '')}/v1/links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ artifactName }),
+        signal: AbortSignal.timeout(LINK_SERVICE_TIMEOUT_MS),
+      });
+      const body = (await res.json().catch(() => ({}))) as { url?: string; message?: string };
+      const retryAfter = Math.min(Number(res.headers.get('Retry-After')) || 10, 30);
+      if (
+        (res.status === 429 || res.status === 503) &&
+        attempt < LINK_SERVICE_ATTEMPTS &&
+        waited + retryAfter <= LINK_SERVICE_MAX_WAIT_S
+      ) {
+        core.info(
+          `Link service at ${serviceUrl} is busy (${res.status}); retrying in ${retryAfter}s.`
+        );
+        await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000));
+        waited += retryAfter;
+        continue;
+      }
+      if (res.ok && body.url) return body.url;
+      core.warning(
+        `Link service at ${serviceUrl} returned ${res.status}${body.message ? `: ${body.message}` : ''}; ` +
+          'embedding the manifest in the link instead.'
+      );
+      return null;
+    }
+  } catch (err) {
+    core.warning(
+      `Could not reach the link service at ${serviceUrl} (${describeError(err)}); ` +
+        'embedding the manifest in the link instead.'
+    );
+    return null;
+  }
+}
+
+type Summary = typeof core.summary;
+
+/** An embedded viewer link, in a code block to copy: some browsers don't follow links that long. */
+function pasteLink(summary: Summary, url: string): void {
+  summary.addRaw('Paste this into your browser:').addEOL().addCodeBlock(url);
+}
+
+/** A GitHub alert box (`> [!NOTE]`) under the link. `text` is Markdown on one line. */
+function addAlert(summary: Summary, kind: 'NOTE' | 'WARNING', text: string): void {
+  summary.addRaw(`\n\n> [!${kind}]\n> ${text}\n\n`);
+}
+
+/** url as an https URL safe to put in an HTML attribute, or null if it isn't one. */
+function httpsHref(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' ? parsed.href.replace(/"/g, '%22') : null;
+  } catch {
+    return null;
+  }
+}
+
 function findOutputFilesMatchingNames(outputPath: string, filenames: Set<string>): string[] {
   if (filenames.size === 0) {
     return [];
@@ -384,6 +495,7 @@ async function run(): Promise<void> {
     const inputCid = core.getState('inputCid');
     const signer = core.getState('signer');
     const parentOutputCids: string[] = JSON.parse(core.getState('parentOutputCids') || '[]');
+    const parentLinks: ParentLink[] = JSON.parse(core.getState('parentLinks') || '[]');
 
     // Check if main step completed successfully
     if (!extractDir || !inputCid || !signer) {
@@ -399,6 +511,10 @@ async function run(): Promise<void> {
     const sigstore = core.getBooleanInput('sigstore');
     const useSudo = core.getBooleanInput('sudo');
     const embeddedOutputBlobInput = core.getInput('embedded-output-blobs');
+    // Resolved in the main step, before the job's own steps could change the
+    // environment (a step can set VBUILD_LINK_SERVICE_URL through GITHUB_ENV,
+    // and the service is sent the job's token).
+    const linkServiceUrl = core.getState('linkServiceUrl');
 
     if (sigstore && !slsaProvenance) {
       throw new Error('Input `sigstore` requires `slsa-provenance` to be true.');
@@ -684,10 +800,30 @@ async function run(): Promise<void> {
     const manifestCid = await eqtyCli(['cid', 'compute', manifestFile]);
     core.setOutput('manifest-cid', manifestCid);
 
+    // Choose how the summary links to the viewer. The root job of a chain asks
+    // the cluster's link service (when the runner has one) for a short link
+    // to the run-wide manifest artifact, which shows every job in the chain as
+    // it finishes. Later jobs follow what their parents did, so a chain posts
+    // either one short link or a link per job with the manifest embedded.
+    let linkMode: LinkMode = 'embedded';
+    let serviceLink: string | null = null;
+    if (parentJobs.length === 0) {
+      if (linkServiceUrl) {
+        serviceLink = await createServiceLink(linkServiceUrl, artifactName);
+        if (serviceLink) linkMode = 'service';
+      }
+    } else if (
+      parentLinks.length > 0 &&
+      parentLinks.every((parent) => parent.linkMode === 'service' && parent.viewerUrl)
+    ) {
+      linkMode = 'service';
+      serviceLink = parentLinks[0].viewerUrl;
+    }
+
     // Also write a small companion file with these values and include it in the
     // uploaded artifact, so a downstream job (which receives the artifact, not
     // this post-step's outputs) can read them without parsing the manifest.
-    const outputsFile = 'vbuild-outputs.json';
+    const outputsFile = OUTPUTS_FILE;
     fs.writeFileSync(
       outputsFile,
       JSON.stringify({
@@ -695,6 +831,8 @@ async function run(): Promise<void> {
         rekorLogIndex: rekorLogIndex ?? null,
         rekorLogId: rekorLogId ?? null,
         sigstoreBundle: sigstoreBundlePath ?? null,
+        linkMode,
+        viewerUrl: serviceLink,
       })
     );
 
@@ -736,6 +874,45 @@ async function run(): Promise<void> {
       );
     }
 
+    if (linkMode === 'service' && serviceLink) {
+      core.setOutput('viewer-url', serviceLink);
+      // Later jobs rely on the root job's summary for the short link, so it
+      // is written even if this job's own merge failed.
+      if (parentJobs.length === 0) {
+        const summary = core.summary.addHeading(`VBuild Viewer (${artifactName})`, 3);
+        // A short link is short enough to click. It comes from the link
+        // service, so it is only made a link once it parses as an https URL,
+        // whose serialization escapes anything HTML-special.
+        const href = httpsHref(serviceLink);
+        if (href) {
+          summary.addRaw(
+            `<p><strong><a href="${href}">Open in the VBuild viewer</a></strong></p>`,
+            true
+          );
+        } else {
+          pasteLink(summary, serviceLink);
+        }
+        addAlert(
+          summary,
+          'NOTE',
+          `Reads this run's \`${artifactName}\` artifact, which each VBuild job updates as it ` +
+            'finishes. The link works for as long as the artifact is kept (around 90 days).'
+        );
+        await summary.write();
+      } else if (sharedManifest) {
+        core.info(
+          `The root job's summary links to the run-wide manifest ${artifactName}, which now ` +
+            'includes this job; not writing another summary.'
+        );
+      }
+      // The short link only shows this job if it got into the run-wide
+      // manifest. If it didn't, link this job's own manifest below too.
+      if (sharedManifest) {
+        core.info('Post step completed. Output and computation registered successfully.');
+        return;
+      }
+    }
+
     // Link the summary to the merged manifest, which holds every vbuild job in
     // the run that finished before this one. GitHub drops a step summary over
     // 1 MiB, so fall back to this job's own manifest, then to no link at all.
@@ -744,6 +921,8 @@ async function run(): Promise<void> {
       return url.length <= MAX_SUMMARY_LINK_LENGTH ? { file, url } : null;
     };
     const link = (sharedManifest ? viewerLink(sharedManifest) : null) ?? viewerLink(manifestFile);
+    // In service mode this only runs when the merge failed, so the short link
+    // doesn't show this job; point the output at this job's manifest instead.
     if (link) core.setOutput('viewer-url', link.url);
 
     // Each job writes its own summary, listed in the order jobs finished, so in
@@ -767,41 +946,41 @@ async function run(): Promise<void> {
         `The manifest is too large for a viewer link in the job summary. Open ${MANIFEST_FILE} ` +
           `from the ${downloadArtifact} artifact in the VBuild Viewer instead.`
       );
-      await summary
-        .addRaw(
-          `<p><strong>The manifest is too large to include here.</strong> This usually means the ` +
-            `build input or output contains files the build doesn't need, such as:</p><ul>` +
-            `<li>dependencies, like <code>node_modules</code>, <code>vendor</code> or <code>.venv</code></li>` +
-            `<li>build output, like <code>dist</code>, <code>build</code> or <code>target</code></li>` +
-            `<li>caches, like <code>.cache</code>, <code>__pycache__</code> or <code>.gradle</code></li>` +
-            `</ul>` +
-            `<p>To view it:</p><ol>` +
-            `<li>Download the <code>${downloadArtifact}</code> artifact from the Artifacts ` +
-            `section at the bottom of this run's summary page.</li>` +
-            `<li>Unzip it.</li>` +
-            `<li>Open the <a href="${VIEWER_URL}">VBuild Viewer</a>, choose Upload Manifest and ` +
-            `select <code>${MANIFEST_FILE}</code>.</li></ol>`,
-          true
-        )
-        .write();
+      summary.addRaw(
+        `<p><strong>The manifest is too large to put in a link</strong>, usually because the ` +
+          `build's inputs or outputs include files it doesn't need, like <code>node_modules</code>, ` +
+          `<code>dist</code> or <code>.cache</code>.</p>` +
+          `<p>To view it:</p><ol>` +
+          `<li>Download and unzip the <code>${downloadArtifact}</code> artifact from the ` +
+          `Artifacts section at the bottom of this run's summary page.</li>` +
+          `<li>Open the <a href="${VIEWER_URL}">VBuild Viewer</a>, choose Upload Manifest and ` +
+          `select <code>${MANIFEST_FILE}</code>.</li></ol>`,
+        true
+      );
     } else {
+      pasteLink(summary, link.url);
       const count = jobCount(link.file);
-      if (parentJobs.length > 0 || count > 1) {
-        summary.addRaw(
-          `<p><strong>Scroll to the last ${heading} summary on this page for the full manifest.</strong> ` +
-            `Summaries are listed in the order jobs finished, and each link includes the jobs using ` +
-            `<code>${artifactName}</code> ` +
-            `that had finished by then. This link has ${count} job${count === 1 ? '' : 's'}, ` +
-            `so it is the full manifest only if this is the last summary.</p>`,
-          true
+      if (linkMode !== 'service' && (parentJobs.length > 0 || count > 1)) {
+        addAlert(
+          summary,
+          'NOTE',
+          `Includes the ${count} job${count === 1 ? '' : 's'} finished so far. The last ` +
+            `${heading} summary on this page has the whole run.`
         );
       }
-      await summary
-        .addRaw('Copy the URL below and paste it in your browser:')
-        .addEOL()
-        .addCodeBlock(link.url)
-        .write();
     }
+    if (linkMode === 'service') {
+      addAlert(
+        summary,
+        'WARNING',
+        link
+          ? "This job couldn't be added to the run's short link, so this link has only this " +
+              "job's manifest."
+          : "This job couldn't be added to the run's short link, so the artifact above has " +
+              "only this job's manifest."
+      );
+    }
+    await summary.write();
 
     core.info('Post step completed. Output and computation registered successfully.');
   } catch (error) {

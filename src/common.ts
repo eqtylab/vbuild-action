@@ -275,6 +275,23 @@ function findLibPaths(nixStorePath: string): string {
 // Name of the manifest file inside the uploaded artifact.
 export const MANIFEST_FILE = 'vbuild-manifest.json';
 
+// Companion file in the uploaded artifact with values downstream jobs read.
+export const OUTPUTS_FILE = 'vbuild-outputs.json';
+
+/**
+ * How a job's summary links to the viewer:
+ * - `service`: a short link through the cluster's link service to the run's
+ *   merged manifest artifact. Only the root job posts it; it shows every job
+ *   as it finishes.
+ * - `embedded`: the manifest itself, gzipped in the link (one per job).
+ */
+export type LinkMode = 'service' | 'embedded';
+
+export interface ParentLink {
+  linkMode: LinkMode;
+  viewerUrl: string | null;
+}
+
 /**
  * Parse a comma/newline-separated list input into trimmed, non-empty,
  * de-duplicated values (order preserved).

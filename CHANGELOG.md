@@ -18,6 +18,22 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ### Added
 
+- Short viewer links on VBuild runners with a link service
+  (`VBUILD_LINK_SERVICE_URL`): the first job of a chain asks the service for a
+  link to the run's `<artifact-name>` artifact and posts it in its summary; it
+  shows each job as it finishes, so later jobs don't add summaries (unless their
+  manifest couldn't be merged into it). Jobs fall back to embedding the
+  manifest in the link when there is no service or it fails.
+  ([#20](https://github.com/eqtylab/vbuild-action/pull/20))
+- `link-service-url` input to override or turn off (`off`) the link service
+  (`https://`, or `http://` to a cluster Service only).
+  ([#20](https://github.com/eqtylab/vbuild-action/pull/20))
+- **Short links require `permissions: id-token: write`** on the job that posts
+  them (the first job of a chain): it proves its repository and run to the link
+  service with a GitHub Actions OIDC token (audience `vbuild-link-service`), and
+  never sends its `GITHUB_TOKEN`. Without the permission the job warns and embeds
+  the manifest in the link, as without a link service.
+  ([#20](https://github.com/eqtylab/vbuild-action/pull/20))
 - `parent-jobs` input to chain jobs in a workflow into a single manifest: each
   listed job's manifest is downloaded from the current run and imported, and its
   final outputs are linked as inputs to this job's computation.
