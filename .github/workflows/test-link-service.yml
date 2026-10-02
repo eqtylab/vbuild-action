@@ -1,0 +1,95 @@
+name: Test Link Service
+
+# Runs a two-job chain on VBuild runners that have a link service
+# (VBUILD_LINK_SERVICE_URL), then opens the short link from outside the
+# cluster the way the viewer does.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'runs-on label of VBuild runners with a link service'
+        required: true
+        default: vbuild-internal
+
+env:
+  ARTIFACT_NAME: test-link-manifest
+  SOFT_KEY: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
+
+jobs:
+  root:
+    runs-on: ${{ inputs.runner }}
+    # Short links prove the run to the link service with an OIDC token.
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build
+      - uses: ./
+        with:
+          output: out
+          signer: soft-key
+          soft-key: ${{ env.SOFT_KEY }}
+          artifact-name: ${{ env.ARTIFACT_NAME }}
+      - run: mkdir -p out && echo "root" > out/root.txt
+
+  child:
+    needs: root
+    runs-on: ${{ inputs.runner }}
+    # Short links prove the run to the link service with an OIDC token.
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build
+      - uses: ./
+        with:
+          output: out
+          signer: soft-key
+          soft-key: ${{ env.SOFT_KEY }}
+          artifact-name: ${{ env.ARTIFACT_NAME }}
+          parent-jobs: root
+      - run: mkdir -p out && echo "child" > out/child.txt
+
+  check:
+    needs: [root, child]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ env.ARTIFACT_NAME }}-*
+      - name: Both jobs used one service link
+        id: link
+        run: |
+          set -euo pipefail
+          root=$(jq -r '"\(.linkMode) \(.viewerUrl)"' "$ARTIFACT_NAME-root/vbuild-outputs.json")
+          child=$(jq -r '"\(.linkMode) \(.viewerUrl)"' "$ARTIFACT_NAME-child/vbuild-outputs.json")
+          echo "root:  $root"
+          echo "child: $child"
+          [ "${root%% *}" = service ] || { echo "::error::root job did not use the link service"; exit 1; }
+          [ "$root" = "$child" ] || { echo "::error::child job did not follow the root's link"; exit 1; }
+          src="${root#*#src=}"
+          echo "reader=https://$src" >> "$GITHUB_OUTPUT"
+      - name: Open the link like the viewer does
+        env:
+          READER: ${{ steps.link.outputs.reader }}
+        run: |
+          set -euo pipefail
+          curl -sS --fail-with-body -D headers.txt -H 'Origin: https://vbuild-viewer.vercel.app' "$READER" -o resolved.json
+          cat resolved.json; echo
+          grep -i '^access-control-allow-origin: https://vbuild-viewer.vercel.app' headers.txt
+          curl -sS --fail -o manifest.zip "$(jq -r .url resolved.json)"
+          echo "$(jq -r '.artifact.digest | sub("sha256:"; "")' resolved.json)  manifest.zip" | sha256sum -c -
+          unzip -o -q manifest.zip -d manifest
+          computations=$(jq '[.statements[] | select(."@type" == "ComputationRegistration")] | length' manifest/vbuild-manifest.json)
+          echo "computations in the linked manifest: $computations"
+          [ "$computations" -eq 2 ] || { echo "::error::expected both jobs in the merged manifest"; exit 1; }
+          # A tampered signature is refused.
+          c="${READER: -20:1}"; [ "$c" = A ] && c=B || c=A
+          status=$(curl -sS -o /dev/null -w '%{http_code}' "${READER:0:${#READER}-20}$c${READER: -19}")
+          [ "$status" = 403 ] || { echo "::error::tampered link returned $status"; exit 1; }
