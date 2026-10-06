@@ -8,7 +8,8 @@ name: Release
 # Stable releases (see CONTRIBUTING.md, "Releasing"):
 #   1. Run Prepare release with the version; it opens a "Release vX.Y.Z" PR.
 #   2. Merge the PR. This workflow runs on that push to main, sees the new
-#      `## [X.Y.Z]` changelog section has no tag yet, and releases it.
+#      `## [X.Y.Z]` changelog section has no tag yet, and releases it: the tag,
+#      and a GitHub release whose notes are that section.
 # Candidates (vX.Y.Z-rc.1) and re-runs: run this workflow by hand.
 #
 # Don't push release tags yourself: a tag without dist/ can't be used as an action.
@@ -53,13 +54,65 @@ jobs:
       - name: Pick the version
         id: version
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
+          # Whether the tag has a published GitHub release: 0 yes, 1 no (a 404),
+          # 2 the API failed (in $api_error), so an outage isn't taken for "no".
+          has_release() {
+            local out
+            if out=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$1" --silent 2>&1); then
+              return 0
+            fi
+            [[ "$out" == *"HTTP 404"* ]] && return 1
+            api_error=$out
+            return 2
+          }
+          # The tag was pushed but its GitHub release wasn't published: publish it
+          # only, with the notes from the tag's own CHANGELOG.md.
+          publish_only() {
+            git cat-file -e "refs/tags/$1:dist/main/index.js" 2>/dev/null || {
+              echo "::error::Tag $1 has no built dist/; it wasn't made by this workflow."
+              exit 1
+            }
+            # Candidates' notes are a placeholder, so only stable tags need it.
+            local changelog=CHANGELOG.md
+            if [[ "$1" != *-* ]]; then
+              changelog=$RUNNER_TEMP/CHANGELOG.md
+              git show "refs/tags/$1:CHANGELOG.md" > "$changelog" 2>/dev/null || {
+                echo "::error::Tag $1 has no CHANGELOG.md to take its release notes from; publish its release by hand."
+                exit 1
+              }
+            fi
+            echo "Tag $1 exists without a GitHub release; publishing the release only."
+            {
+              echo "publish-only=true"
+              echo "changelog=$changelog"
+              echo "version=$1"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
           if [ -n "$INPUT_VERSION" ]; then
             version=$INPUT_VERSION
           else
-            # Push to main: release the newest changelog section if it isn't tagged yet.
+            # Push to main: release the newest changelog section if it isn't tagged
+            # yet. A re-run of a run whose publish failed publishes the missing
+            # GitHub release; first runs don't (nor call the API), so a deleted
+            # release stays deleted and an ordinary changelog merge can't fail here.
             latest=$(grep -m1 -oE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | grep -oE '[0-9.]+[0-9]' || true)
+            if [ -n "$latest" ] && [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] &&
+              git rev-parse -q --verify "refs/tags/v$latest" >/dev/null; then
+              rc=0
+              has_release "v$latest" || rc=$?
+              case $rc in
+                1) publish_only "v$latest" ;;
+                2)
+                  echo "::error::Could not check for a GitHub release of v$latest: $api_error"
+                  exit 1
+                  ;;
+              esac
+            fi
             if [ -z "$latest" ] || git rev-parse -q --verify "refs/tags/v$latest" >/dev/null; then
               echo "No untagged release section in CHANGELOG.md; nothing to release."
               exit 0
@@ -71,23 +124,38 @@ jobs:
             exit 1
           }
           if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
-            echo "::error::Tag $version already exists."
-            exit 1
+            rc=0
+            has_release "$version" || rc=$?
+            case $rc in
+              0) echo "::error::$version is already released." ;;
+              2) echo "::error::Could not check for a GitHub release of $version: $api_error" ;;
+            esac
+            [ "$rc" = 1 ] || exit 1
+            publish_only "$version"
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "changelog=CHANGELOG.md"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Check the changelog
         if: steps.version.outputs.version
         env:
+          CHANGELOG: ${{ steps.version.outputs.changelog }}
           VERSION: ${{ steps.version.outputs.version }}
-        run: ./scripts/check-changelog.sh "$VERSION"
+        run: |
+          ./scripts/check-changelog.sh "$VERSION" "$CHANGELOG"
+          # A stable release's notes come from its section; check them before tagging.
+          if [[ "$VERSION" != *-* ]]; then
+            ./scripts/release-notes.sh "$VERSION" "$CHANGELOG" >/dev/null
+          fi
 
       - name: Build the action
-        if: steps.version.outputs.version
+        if: steps.version.outputs.version && !steps.version.outputs.publish-only
         uses: ./.github/actions/build
 
       - name: Commit dist/ and tag
-        if: steps.version.outputs.version
+        if: steps.version.outputs.version && !steps.version.outputs.publish-only
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -101,5 +169,41 @@ jobs:
           {
             echo "### Released $VERSION"
             echo "Built from \`$source\`; the tag points at \`$(git rev-parse HEAD)\`."
-            echo "Publish the GitHub release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/new?tag=$VERSION"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Stable releases take their notes from CHANGELOG.md
+      # (scripts/release-notes.sh). Candidates have no section, so they get a
+      # placeholder to edit, and are pre-releases. A stable release older than
+      # the newest stable tag (a backport) isn't marked Latest.
+      - name: Publish the GitHub release
+        if: steps.version.outputs.version
+        env:
+          CHANGELOG: ${{ steps.version.outputs.changelog }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then
+            flags=(--prerelease)
+            notes="Candidate built from \`$(git rev-parse "refs/tags/$VERSION^{commit}^")\`."
+          else
+            notes=$(./scripts/release-notes.sh "$VERSION" "$CHANGELOG")
+            newest=$(git tag -l 'v*' --sort=-v:refname | grep -v -- - | head -n1)
+            [ "$newest" = "$VERSION" ] || flags=(--latest=false)
+          fi
+          gh release create "$VERSION" --verify-tag --title "$VERSION" "${flags[@]}" --notes "$notes"
+          echo "GitHub release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Explain how to finish a failed release
+        if: failure() && steps.version.outputs.version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null; then
+            {
+              echo "### $VERSION is tagged, but its GitHub release wasn't published"
+              echo "Fix the error above, then re-run this run's failed jobs, or run this workflow"
+              echo "by hand with version \`$VERSION\`: either publishes the release only."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
