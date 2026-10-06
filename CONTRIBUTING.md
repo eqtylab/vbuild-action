@@ -105,14 +105,23 @@ hand.
    from the Actions tab, or close and reopen the PR.
 4. Merge it. The [Release workflow](.github/workflows/release.yml) runs on that push
    to `main`, sees the new `## [0.15.0]` section has no tag yet, re-checks the
-   heading, builds `dist/`, commits it and pushes `v0.15.0`. Its summary links to
-   publishing the GitHub release for the tag.
+   heading and its notes, builds `dist/`, commits it, pushes `v0.15.0` and publishes
+   the GitHub release. The notes are the `## [0.15.0]` section with each entry on one
+   line ([`scripts/release-notes.sh`](scripts/release-notes.sh)), since release notes
+   show every newline as a line break.
 
 **Candidates and unofficial tags** (for example `v0.15.0-rc.1` or `v0.9.0-test`)
-keep their changes under `Unreleased`; put tag-specific notes in their GitHub
-releases. Run the [Release workflow](.github/workflows/release.yml) by hand with the
-version and the ref to build from. Use the same manual run to retry a stable release
-whose section is already on `main`.
+keep their changes under `Unreleased`; their GitHub releases are published as
+pre-releases with a placeholder, so edit in any tag-specific notes. Run the
+[Release workflow](.github/workflows/release.yml) by hand with the version and the
+ref to build from.
+
+Use the same manual run to retry a stable release whose section is already on
+`main`. If a release was tagged but publishing its GitHub release failed, re-run the
+failed run or run the workflow by hand with the version: either publishes the
+release only, with the notes from the tag's own changelog. (A later push to `main`
+doesn't, so deleting a release keeps it deleted.) A stable release older than the
+newest stable tag isn't marked Latest.
 
 Don't push release tags yourself: they would have no `dist/`, and the
 [Changelog workflow](.github/workflows/changelog.yml) fails any tag without one.

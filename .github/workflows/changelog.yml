@@ -21,7 +21,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Check script syntax
-        run: bash -n scripts/check-changelog.sh
+        run: for f in scripts/check-changelog.sh scripts/release-notes.sh; do bash -n "$f"; done
 
       - name: Check the tag has a built dist/
         if: github.ref_type == 'tag'
