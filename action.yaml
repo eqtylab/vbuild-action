@@ -29,6 +29,9 @@ inputs:
     description: 'Whether to register the SLSA DSSE with Sigstore'
     required: false
     default: 'false'
+  link-service-url:
+    description: 'URL of the link service that signs short viewer links. Defaults to the VBUILD_LINK_SERVICE_URL that VBuild runners set; "off" always embeds the manifest in the link. Must be https://, or http:// to a cluster Service. Short links need `permissions: id-token: write` on the job.'
+    required: false
   embedded-output-blobs:
     description: 'Optional list of output filenames to embed in the manifest (comma/newline-separated)'
     required: false

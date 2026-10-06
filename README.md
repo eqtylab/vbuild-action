@@ -52,6 +52,7 @@ you depend on.
 | `slsa-provenance` | Create a SLSA provenance DSSE attestation (default: `false`)    | No       |
 | `sigstore`      | Sign/register a Sigstore bundle for the SLSA DSSE (default: `false`; requires `slsa-provenance: true`) | No       |
 | `embedded-output-blobs` | Optional comma/newline-separated list of output filenames to store and embed in the manifest | No       |
+| `link-service-url` | Link service that signs short viewer links (default: the `VBUILD_LINK_SERVICE_URL` VBuild runners set; `off` always embeds the manifest in the link). Needs `id-token: write` | No       |
 
 Example:
 
@@ -93,6 +94,7 @@ jobs:
   build:
     runs-on: my-vbuild-runner
     permissions:
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
@@ -158,6 +160,15 @@ full manifest. Each summary says this above its link. When a chain fans out to s
 final jobs, the viewer shows a tab for each one's output. The run's `<artifact-name>`
 artifact holds the same full manifest.
 
+**Short links.** On VBuild runners with a link service, the first job of the chain
+posts one short link instead, if it has `permissions: id-token: write` (it proves
+its repository and run to the service with an OIDC token). It opens the run's `<artifact-name>` artifact, so it shows
+each job as it finishes and has the full manifest once they all have; later jobs don't
+add summaries. If the link service is unavailable, jobs embed the manifest as above. The
+service only serves an artifact whose files are shaped like a VBuild manifest; it
+doesn't check what the manifest says, so a short link vouches for nothing more than an
+embedded one.
+
 **Signing.** Enable `slsa-provenance` and `sigstore` on the final job only. Every job in
 a run has the same GitHub workflow identity, so signing earlier jobs only adds more
 public Rekor entries.
@@ -171,12 +182,17 @@ public Rekor entries.
 
 ## Required permissions
 
-If `sigstore: true`, your job must include:
+If `sigstore: true`, or for short links through a link service (the first job of a
+chain), your job must include:
 
 ```yaml
 permissions:
+  contents: read
   id-token: write
 ```
+
+Setting `permissions` replaces the defaults, so keep `contents: read` (or whatever
+else the job needs): without it, `actions/checkout` fails on private repositories.
 
 ## Artifact outputs
 

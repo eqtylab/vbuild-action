@@ -9,6 +9,8 @@ import {
   findTerminalOutputCids,
   getGitHubContext,
   MANIFEST_FILE,
+  OUTPUTS_FILE,
+  ParentLink,
   jobArtifactName,
   parseListInput,
   VCOMP_NOTARY_URL,
@@ -65,6 +67,20 @@ async function downloadParentManifests(
   }
 
   return manifests;
+}
+
+/**
+ * How a parent job linked its summary to the viewer, from the
+ * `vbuild-outputs.json` in its manifest artifact. Older parents have no
+ * `linkMode`, which counts as embedded.
+ */
+function readParentLink(dir: string): ParentLink {
+  try {
+    const outputs = JSON.parse(fs.readFileSync(path.join(dir, OUTPUTS_FILE), 'utf8'));
+    return { linkMode: outputs.linkMode ?? 'embedded', viewerUrl: outputs.viewerUrl ?? null };
+  } catch {
+    return { linkMode: 'embedded', viewerUrl: null };
+  }
 }
 
 async function run(): Promise<void> {
@@ -177,6 +193,7 @@ async function run(): Promise<void> {
     // into this job's generated manifest, and record their terminal outputs as inputs to this
     // job's computation.
     const parentOutputCids: string[] = [];
+    const parentLinks: ParentLink[] = [];
     if (parentJobs.length > 0) {
       const downloaded = await downloadParentManifests(parentJobs, artifactName);
       for (const [job, manifestPath] of downloaded) {
@@ -189,6 +206,7 @@ async function run(): Promise<void> {
         }
         core.info(`Linking outputs of parent job ${job}: ${outputCids.join(', ')}`);
         parentOutputCids.push(...outputCids);
+        parentLinks.push(readParentLink(path.dirname(manifestPath)));
       }
     }
 
@@ -197,6 +215,16 @@ async function run(): Promise<void> {
     core.saveState('inputCid', inputCid);
     core.saveState('signer', signer);
     core.saveState('parentOutputCids', JSON.stringify(parentOutputCids));
+    core.saveState('parentLinks', JSON.stringify(parentLinks));
+    // The link service URL is read here, not in the post step: steps between
+    // the two can set environment variables for the rest of the job.
+    const linkServiceInput = core.getInput('link-service-url');
+    core.saveState(
+      'linkServiceUrl',
+      linkServiceInput === 'off'
+        ? ''
+        : linkServiceInput || process.env.VBUILD_LINK_SERVICE_URL || ''
+    );
 
     core.info('Main step completed. Input registered successfully.');
   } catch (error) {
