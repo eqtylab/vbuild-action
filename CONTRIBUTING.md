@@ -3,20 +3,44 @@
 ## Development
 
 The action is TypeScript in `src/`, bundled with [ncc](https://github.com/vercel/ncc)
-into `dist/`. **`dist/` is not committed on source branches**: CI builds it for release
+into `dist/`, and a focused Rust CLI in `cli/`, bundled into `dist/cli/`.
+**`dist/` is not committed on source branches**: CI builds it for release
 tags and for `build/<branch>` refs (see [Builds](#builds)), so diffs only show source.
 
 ### Setup
 
 ```sh
 npm ci
-npm run build                      # dist/main and dist/post
+npm run build                      # dist/main, dist/post, and dist/cli
 npm run typecheck
 npm run format:check
+npm run test:runtime
+cd cli
+cargo test --locked
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
 ```
+
+Install Rust with rustup; `cli/rust-toolchain.toml` pins the toolchain and
+components. Building the action runtime requires Linux x86_64, a C toolchain,
+OpenSSL development libraries, `pkg-config`, `readelf`, and `ldd`. CI's Ubuntu
+runners provide these prerequisites. `npm run build:action` builds only the JS
+bundles; `npm run build:cli` builds and packages the CLI. Commit `cli/Cargo.lock`
+when dependencies change, but never commit `cli/target/` or generated `dist/` on
+source branches. The old checked-in `eqty-cli.AppImage` is no longer used.
+
+The CLI depends directly on feature-selected Integrity crates, not `eqty-cli`
+or `integrity-core-rs`. It includes only P-256 and VComp-notary signers, local
+CID/statement storage, manifest operations, and in-toto signing used by the
+action, plus the generic evidence attachment interface. Do not enable `all`
+features or copy unrelated eqty-cli modules when extending it.
 
 ### Tests
 
+- `cargo test --locked` exercises actual CLI subprocesses: hashing and
+  `.cidignore`, manifest contents, statement IDs, bare and attached VC proofs,
+  SLSA signatures, parent imports/merges, session isolation, and the notary HTTP
+  protocol with a real P-256 signer. The mock notary does not test TEE hardware.
 - [Test Action](.github/workflows/test-action.yml) runs the action from the checkout
   (`uses: ./`) in several configurations, including chained jobs.
 
@@ -34,7 +58,7 @@ steps:
 ### Builds
 
 - **Branches**: the [Build branches](.github/workflows/build-branches.yml) workflow pushes
-  each source branch's latest commit plus the built `dist/` to `build/<branch>`
+each source branch's latest commit plus the built `dist/` (including `dist/cli/`) to `build/<branch>`
   (force-updated on every push, deleted with the branch), so unreleased work can be tried as
   `uses: eqtylab/vbuild-action@build/<branch>`. Don't commit to `build/` branches.
 - **Releases**: the [Release](.github/workflows/release.yml) workflow builds `dist/`,

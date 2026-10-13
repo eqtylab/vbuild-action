@@ -39,13 +39,79 @@ source branches don't. To try an unreleased branch, use its CI-built copy:
 `build/<branch>` is rebuilt on every push to `<branch>`, so pin a release tag for anything
 you depend on.
 
+The action bundles a focused Rust `vbuild-cli` and its Linux x86_64 runtime in
+`dist/cli/`. Rust source and its lockfile live in `cli/`; binaries and runtime
+libraries are generated only for local testing, `build/<branch>` refs, and
+release tags. Source PRs do not update a checked-in CLI binary.
+
+## Adding evidence from later steps
+
+The main step initializes a private session, captures the repository CID, and
+puts a session-bound `vbuild-cli` wrapper on `PATH`. The post step uses that same
+session to generate the manifest. Later steps, including composite actions,
+can therefore append evidence before finalization:
+
+```yaml
+- uses: eqtylab/vbuild-action@build/<branch>
+  id: vbuild
+  with:
+    output: scan-results
+    signer: vcomp-notary
+
+- name: Run scans and attach evidence
+  run: |
+    # Produce scan-results/report.json before attaching it.
+    printf '%s\n' '{"name":"Scan Report","assetType":"ScanReport"}' > report-metadata.json
+    vbuild-cli output add scan-results/report.json --metadata report-metadata.json
+    # credential-subject.json contains the caller's validated claims, including
+    # the captured input CID and report CID printed by output add.
+    vbuild-cli credential issue --credential-type ComponentAttestation --subject credential-subject.json
+```
+
+`input add <file> --metadata <metadata.json>` similarly registers an additional
+input, for example an immutable OCI image descriptor.
+
+`output add` stores the report, creates its data and metadata statements, and
+records its CID as an additional output of the post step's computation. It
+prints the report CID. `credential issue` signs a caller-supplied JSON subject
+with the session's signer, creates its `CredentialRegistration` statement, and
+prints the statement ID. The caller chooses the credential type and validates
+its schema and claims; the CLI requires an object with an `id`, and supplies the
+VC envelope, contexts, issuer, proof, and statement ID. Scanner policies are
+not interpreted by the action. `credential add --file credential.json` also
+verifies and registers an independently issued VC.
+Credential contexts must be supported by the Integrity verifier's bundled
+contexts; arbitrary external context documents are not fetched for attachment.
+
+The main step exposes `steps.vbuild.outputs.input-cid` and
+`steps.vbuild.outputs.vbuild-cli`. `VBUILD_INPUT_CID` and `VBUILD_SESSION` are also
+available to later steps. Use the explicit wrapper output if a job initializes
+more than one VBuild session, since `PATH` and environment variables refer to the
+most recently initialized session. The wrapper honors the action's `sudo` input. It exposes only `input add`,
+`output add`, `credential issue`, and `credential add`; session initialization,
+manifest import/merge/generation, and low-level statement commands are internal
+operations and are refused by this interface. Existing statements and blobs
+cannot be replaced. Finalization preserves a digest-checked snapshot of the
+main step's original evidence, even if generated session state omits it.
+Arbitrary job code shares the runner's filesystem and privileges, so this API
+contract is not a sandbox against code that changes the action itself.
+
+Attachment files must be ready before post runs. The configured `output` path
+must exist for the existing post workflow to finalize a manifest. A failing
+scan should create its reports before failing the job; run its attachment step
+with `if: always()` when appropriate. Post is configured with `post-if: always()`.
+This preserves failed-job evidence when the output exists; it does not guarantee
+finalization after runner termination or cancellation. An attached credential
+is evidence to display and verify, not an instruction for VBuild to interpret
+scanner results.
+
 ## Inputs
 
 | Input           | Description                                                                | Required |
 | --------------- | -------------------------------------------------------------------------- | -------- |
 | `output`        | Path to the build output (file or directory)                               | Yes      |
 | `signer`        | The DID to use for signing statements (see value options below)            | Yes      |
-| `sudo`          | Run all `eqty-cli` commands as `sudo eqty-cli` (default: `false`)          | No       |
+| `sudo`          | Run `vbuild-cli` commands through `sudo` (default: `false`)          | No       |
 | `soft-key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
 | `artifact-name` | Name of the run-wide manifest artifact (default: `vbuild-manifest`); each job's own manifest is uploaded as `<artifact-name>-<job>` | No       |
 | `parent-jobs`   | Comma/newline-separated job IDs in this run whose manifests are included in this one (see [Chaining jobs](#chaining-jobs)) | No       |
@@ -78,6 +144,12 @@ The action uploads two workflow artifacts, each containing `vbuild-manifest.json
   the run merges its manifest into this artifact, so it holds the union of all of them.
 - `<artifact-name>-<job>` (for example `vbuild-manifest-build`): this job's own manifest,
   used by downstream jobs via `parent-jobs`.
+
+The companion `vbuild-outputs.json` includes `artifactName` to identify its
+artifact family. The shared publisher uses immutable per-job manifests to
+recover records during concurrent uploads and checks that all collected
+statements, contexts, and blobs survived publication. Older per-job artifacts
+remain usable through `parent-jobs`.
 
 A link to the VBuild Viewer is also added to the workflow summary, allowing you to visualize the manifest.
 

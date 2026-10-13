@@ -6,9 +6,43 @@ on:
       - main
   pull_request:
   workflow_dispatch:
+    inputs:
+      tee_runner:
+        description: 'VBuild runner label for real notary signing'
+        required: false
+        default: vbuild-staging
 
 jobs:
+  build-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test source changes once
+        if: github.event_name != 'workflow_dispatch'
+        uses: ./.github/actions/build
+      - name: Check out the generated runtime for manual validation
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ format('build/{0}', github.ref_name) }}
+          path: .action-runtime
+          fetch-depth: 2
+      - name: Confirm and stage the exact generated runtime
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          test "$(git -C .action-runtime rev-parse HEAD^)" = "$GITHUB_SHA"
+          cp -a .action-runtime/dist dist
+      - name: Preserve executable permissions in the test artifact
+        run: tar -czf "$RUNNER_TEMP/vbuild-test-runtime.tgz" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vbuild-test-runtime
+          path: ${{ runner.temp }}/vbuild-test-runtime.tgz
+          retention-days: 7
+
   basic-functionality:
+    needs: build-runtime
     name: Run Local Action
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -16,8 +50,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build the action
-        uses: ./.github/actions/build
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
 
       - name: Execute vbuild action
         uses: ./
@@ -34,6 +68,7 @@ jobs:
           echo "hello-from-ci" > test-output/example.txt
 
   embed-artifact-blob:
+    needs: build-runtime
     name: Embed Artifact Blob
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -41,8 +76,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build the action
-        uses: ./.github/actions/build
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
 
       - name: Execute vbuild action with one embedded output blob
         uses: ./
@@ -61,6 +96,7 @@ jobs:
           echo "not-embedded" > test-output-single-blob/notes.txt
 
   embed-2-artifact-blobs:
+    needs: build-runtime
     name: Embed Two Artifact Blobs
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -68,8 +104,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build the action
-        uses: ./.github/actions/build
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
 
       - name: Execute vbuild action with two embedded output blobs
         uses: ./
@@ -91,6 +127,7 @@ jobs:
           echo "not-embedded" > test-output-two-blobs/notes.txt
 
   chain-grandparent:
+    needs: build-runtime
     name: Chain Grandparent
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -98,8 +135,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build the action
-        uses: ./.github/actions/build
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
 
       - name: Execute vbuild action
         uses: ./
@@ -124,8 +161,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build the action
-        uses: ./.github/actions/build
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
 
       - name: Execute vbuild action
         uses: ./
@@ -143,6 +180,7 @@ jobs:
           echo "from-chain-parent-a" > chain-output-a/out.txt
 
   chain-parent-b:
+    needs: build-runtime
     name: Chain Parent B
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -150,8 +188,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build the action
-        uses: ./.github/actions/build
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
 
       - name: Execute vbuild action
         uses: ./
@@ -179,8 +217,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build the action
-        uses: ./.github/actions/build
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
 
       - name: Execute vbuild action
         uses: ./
@@ -212,8 +250,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build the action
-        uses: ./.github/actions/build
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
 
       - name: Execute vbuild action
         uses: ./
@@ -353,3 +391,70 @@ jobs:
               contains(shared, manifest, f"{name} in shared")
 
           print(f"OK: shared manifest has {len(shared['statements'])} statements, final inputs {sorted(inputs)}")
+
+  tee-credentials:
+    needs: build-runtime
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.tee_runner || 'vbuild-staging' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        result: [pass, fail]
+    # The fail case deliberately fails a step; post must still publish evidence.
+    continue-on-error: ${{ matrix.result == 'fail' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/test-runtime
+      - uses: ./
+        id: vbuild
+        with:
+          output: tee-results
+          signer: vcomp-notary
+          artifact-name: test-tee-${{ matrix.result }}
+          slsa-provenance: true
+          sigstore: true
+      - name: Append a credential signed by the real notary
+        env:
+          RESULT: ${{ matrix.result }}
+          INPUT_CID: ${{ steps.vbuild.outputs.input-cid }}
+        run: |
+          mkdir -p tee-results
+          jq -n --arg result "$RESULT" '{result:$result}' > tee-results/report.json
+          printf '%s\n' '{"name":"TEE Scan Report","assetType":"ScanReport"}' > "$RUNNER_TEMP/metadata.json"
+          report=$(vbuild-cli output add tee-results/report.json --metadata "$RUNNER_TEMP/metadata.json")
+          jq -n --arg id "urn:cid:$INPUT_CID" --arg report "urn:cid:$report" --arg result "$RESULT" \
+            '{id:$id,component:{type:"EvaluationReportV1",producer:"TEE test scanner",result:$result,report:$report}}' > "$RUNNER_TEMP/subject.json"
+          vbuild-cli credential issue --credential-type ComponentAttestation --subject "$RUNNER_TEMP/subject.json"
+          # The workflow interface must refuse manifest replacement.
+          if vbuild-cli manifest generate --file tee-results/replacement.json; then
+            echo "::error::workflow interface allowed manifest replacement"
+            exit 1
+          fi
+      - name: Deliberately fail after recording a failing scan
+        if: matrix.result == 'fail'
+        run: exit 1
+
+  check-tee-credentials:
+    if: always() && github.event_name == 'workflow_dispatch'
+    needs: tee-credentials
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test-tee-*-tee-credentials
+          path: manifests
+      - name: Verify both successful and failed-job manifests
+        run: |
+          npm install --prefix "$RUNNER_TEMP/verifier" @eqtylab/integrity-js@0.0.5 sigstore@4.1.0
+          for result in pass fail; do
+            node scripts/check-scan-manifest.mjs "manifests/test-tee-$result-tee-credentials/vbuild-manifest.json" \
+              "$RUNNER_TEMP/verifier/node_modules/@eqtylab/integrity-js" "$result" tee
+          done

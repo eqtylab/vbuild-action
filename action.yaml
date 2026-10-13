@@ -1,5 +1,5 @@
 name: 'VBuild Action'
-description: 'Capture build provenance with eqty-cli'
+description: 'Capture build provenance with vbuild-cli'
 inputs:
   output:
     description: 'Path to the build output (file or directory)'
@@ -8,7 +8,7 @@ inputs:
     description: 'The DID to use for signing statements'
     required: true
   sudo:
-    description: 'Run eqty-cli commands with sudo'
+    description: 'Run vbuild-cli commands with sudo'
     required: false
     default: 'false'
   soft-key:
@@ -36,6 +36,10 @@ inputs:
     description: 'Optional list of output filenames to embed in the manifest (comma/newline-separated)'
     required: false
 outputs:
+  input-cid:
+    description: 'CID of the repository captured in the main step; available to later steps'
+  vbuild-cli:
+    description: 'Path to the session-bound vbuild-cli wrapper for later steps'
   manifest-cid:
     description: 'CID of the generated vbuild manifest'
   rekor-log-index:
@@ -48,3 +52,4 @@ runs:
   using: 'node20'
   main: 'dist/main/index.js'
   post: 'dist/post/index.js'
+  post-if: 'always()'
