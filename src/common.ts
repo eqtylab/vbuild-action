@@ -370,3 +370,82 @@ export function preserveBaseline(
       : {}),
   };
 }
+
+/** What the job registers as its build output: a path, or a local container image. */
+export interface OutputSpec {
+  path?: string;
+  image?: string;
+  assetType?: string;
+  metadataPath?: string;
+}
+
+/**
+ * Read and check the output inputs. Exactly one of `output` and `output-image`
+ * is set; `output-metadata` is a path to a JSON file read when the post step
+ * runs, so it can hold values the job computes after the main step.
+ */
+export function readOutputSpec(getInput: (name: string) => string): OutputSpec {
+  const outputPath = getInput('output').trim();
+  const image = getInput('output-image').trim();
+  const assetType = getInput('output-asset-type').trim();
+  const metadataPath = getInput('output-metadata').trim();
+  if (Boolean(outputPath) === Boolean(image)) {
+    throw new Error(
+      'Set exactly one of `output` (a file or directory) and `output-image` (a local image).'
+    );
+  }
+  if (assetType && !/^[A-Za-z][A-Za-z0-9]*$/.test(assetType)) {
+    throw new Error(
+      `Invalid \`output-asset-type\` ${JSON.stringify(assetType)}: use a type name such as Binary or Dataset.`
+    );
+  }
+  return {
+    path: outputPath || undefined,
+    image: image || undefined,
+    assetType: assetType || undefined,
+    metadataPath: metadataPath || undefined,
+  };
+}
+
+/**
+ * The bytes that identify a container image in a manifest: its image ID and
+ * nothing else, compact with fixed key order. The image ID is what the engine
+ * and Trivy both report for a local image (the config digest on podman and
+ * classic Docker, the index digest on Docker's containerd image store), and it
+ * does not change when the image is tagged, so vbuild-scan-action writes these
+ * same bytes for the image it scans and both get the same CID.
+ */
+export function imageDescriptor(imageId: string): string {
+  if (!/^sha256:[0-9a-f]{64}$/.test(imageId)) {
+    throw new Error(`Invalid image ID ${JSON.stringify(imageId)}`);
+  }
+  return JSON.stringify({ imageId, type: 'OCIImage' });
+}
+
+/**
+ * Metadata for the build output: the defaults, then the fields of the
+ * `output-metadata` file, then `output-asset-type`, each overriding the last.
+ */
+export function buildOutputMetadata(
+  defaults: Record<string, unknown>,
+  fileMetadata: unknown,
+  assetType: string | undefined
+): Record<string, unknown> {
+  if (
+    fileMetadata !== undefined &&
+    (typeof fileMetadata !== 'object' || fileMetadata === null || Array.isArray(fileMetadata))
+  ) {
+    throw new Error('`output-metadata` must be a JSON object.');
+  }
+  const metadata: Record<string, unknown> = {
+    ...defaults,
+    ...((fileMetadata as Record<string, unknown> | undefined) ?? {}),
+    ...(assetType ? { assetType } : {}),
+  };
+  for (const key of ['name', 'assetType']) {
+    if (typeof metadata[key] !== 'string' || !(metadata[key] as string).trim()) {
+      throw new Error(`Build output metadata needs a non-empty string \`${key}\`.`);
+    }
+  }
+  return metadata;
+}

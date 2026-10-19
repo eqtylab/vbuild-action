@@ -126,6 +126,114 @@ jobs:
           echo '{"tokenizer":"ok"}' > test-output-two-blobs/tokenizer.json
           echo "not-embedded" > test-output-two-blobs/notes.txt
 
+  image-output:
+    needs: build-runtime
+    name: Image Output
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      image-id: ${{ steps.build.outputs.image-id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
+
+      - name: Execute vbuild action with an image output
+        uses: ./
+        with:
+          output-image: vbuild-test-image:ci
+          output-metadata: image-metadata.json
+          signer: soft-key
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
+          artifact-name: test-vbuild-manifest-image
+
+      - name: Build a local image
+        id: build
+        run: |
+          mkdir -p image-context
+          echo "hello-from-image" > image-context/hello
+          printf 'FROM scratch\nCOPY hello /hello\n' > image-context/Dockerfile
+          docker build -t vbuild-test-image:ci image-context
+          echo "image-id=$(docker image inspect --format '{{.Id}}' vbuild-test-image:ci)" >> "$GITHUB_OUTPUT"
+          echo '{"version":"1.2.3"}' > image-metadata.json
+
+  typed-file-output:
+    needs: build-runtime
+    name: Typed File Output
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Load the tested action runtime
+        uses: ./.github/actions/test-runtime
+
+      - name: Execute vbuild action with a typed file output
+        uses: ./
+        with:
+          output: model.bin
+          output-asset-type: Model
+          output-metadata: model-metadata.json
+          signer: soft-key
+          # this is just an example key, in practice you would pass in a github secret
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
+          artifact-name: test-vbuild-manifest-typed-file
+
+      - name: Produce a single-file output and its metadata
+        run: |
+          echo "model-weights" > model.bin
+          echo '{"name":"Test model","assetType":"Dataset","license":"MIT"}' > model-metadata.json
+
+  typed-outputs-verify:
+    needs: [image-output, typed-file-output]
+    name: Verify Typed Outputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download manifests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-vbuild-manifest-{image,typed-file}
+          path: manifests
+
+      - name: Check the registered outputs
+        shell: python
+        env:
+          IMAGE_ID: ${{ needs.image-output.outputs.image-id }}
+        run: |
+          import base64
+          import json
+          import os
+
+          def outputs(name):
+              manifest = json.load(open(f"manifests/{name}/vbuild-manifest.json"))
+              statements = list(manifest["statements"].values())
+              blobs = manifest["blobs"]
+              def blob(cid):
+                  return base64.b64decode(blobs[cid.removeprefix("urn:cid:")])
+              (computation,) = [s for s in statements if s["@type"] == "ComputationRegistration"]
+              out = computation["output"]
+              out = out if isinstance(out, list) else [out]
+              metadata = {s["subject"]: json.loads(blob(s["metadata"])) for s in statements if s["@type"] == "MetadataRegistration"}
+              return [(cid, metadata[cid], blob) for cid in out]
+
+          image_id = os.environ["IMAGE_ID"]
+          assert image_id.startswith("sha256:"), image_id
+          ((cid, meta, blob),) = outputs("test-vbuild-manifest-image")
+          # The output is the image itself: its fixed-format descriptor, stored in the manifest.
+          assert blob(cid) == json.dumps({"imageId": image_id, "type": "OCIImage"}, separators=(",", ":")).encode(), blob(cid)
+          assert meta["assetType"] == "Binary" and meta["name"] == "vbuild-test-image:ci", meta
+          assert meta["imageId"] == image_id and meta["version"] == "1.2.3", meta
+
+          ((cid, meta, _),) = outputs("test-vbuild-manifest-typed-file")
+          # output-asset-type overrides the metadata file's assetType; its other fields are kept.
+          assert meta == {"name": "Test model", "assetType": "Model", "license": "MIT"}, meta
+          print("typed outputs ok")
+
   chain-grandparent:
     needs: build-runtime
     name: Chain Grandparent

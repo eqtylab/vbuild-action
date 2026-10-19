@@ -1,6 +1,7 @@
 import { publishSharedManifest, SHARED_MANIFEST_MAX_ATTEMPTS } from './sharedManifest';
 import * as core from '@actions/core';
 import * as artifact from '@actions/artifact';
+import * as exec from '@actions/exec';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -11,13 +12,16 @@ import {
   createVbuildCliRunner,
   preserveBaseline,
   actionTempDir,
+  buildOutputMetadata,
   getGitHubContext,
+  imageDescriptor,
   LinkMode,
   MANIFEST_FILE,
   OUTPUTS_FILE,
   ParentLink,
   jobArtifactName,
   parseListInput,
+  readOutputSpec,
   removeTempDirs,
   waitForNotaryReady,
 } from './common';
@@ -345,7 +349,7 @@ async function run(): Promise<void> {
     const baselineManifest = JSON.parse(baselineBytes.toString('utf8'));
 
     // Get inputs
-    const output = core.getInput('output', { required: true });
+    const outputSpec = readOutputSpec((name) => core.getInput(name));
     const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
     const parentJobs = parseListInput(core.getInput('parent-jobs'));
     const slsaProvenance = core.getBooleanInput('slsa-provenance');
@@ -362,8 +366,8 @@ async function run(): Promise<void> {
     }
 
     // Check if output exists
-    if (!fs.existsSync(output)) {
-      core.warning(`Build output not found at ${output}. Skipping post step.`);
+    if (outputSpec.path && !fs.existsSync(outputSpec.path)) {
+      core.warning(`Build output not found at ${outputSpec.path}. Skipping post step.`);
       return;
     }
 
@@ -386,15 +390,49 @@ async function run(): Promise<void> {
       await waitForNotaryReady();
     }
 
-    // Register build output
-    core.info(`Registering build output: ${output}`);
-    const outputCid = await vbuildCli(['cid', 'compute', output]);
+    // Register build output: the path, or a file identifying the image.
+    let output: string;
+    let defaultMetadata: Record<string, unknown>;
+    if (outputSpec.image) {
+      const image = outputSpec.image;
+      const inspected = await exec.getExecOutput(
+        'docker',
+        ['image', 'inspect', '--format', '{{json .}}', image],
+        { silent: true }
+      );
+      const details = JSON.parse(inspected.stdout) as { Id?: string; RepoDigests?: unknown };
+      const imageId = details.Id ?? '';
+      output = path.join(actionTempDir(), `vbuild-output-image-${process.pid}.json`);
+      fs.writeFileSync(output, imageDescriptor(imageId));
+      defaultMetadata = {
+        name: image,
+        assetType: 'Binary',
+        type: 'OCIImage',
+        reference: image,
+        imageId,
+        repoDigests: Array.isArray(details.RepoDigests) ? details.RepoDigests : [],
+      };
+      core.info(`Registering image ${image} (${imageId}) as the build output`);
+    } else {
+      output = outputSpec.path as string;
+      defaultMetadata = {
+        name: 'Build Output',
+        assetType: fs.lstatSync(output).isDirectory() ? 'Dataset' : 'Binary',
+      };
+      core.info(`Registering build output: ${output}`);
+    }
+    // An image's identifying file is small; store it so the manifest shows it.
+    const outputCid = await vbuildCli(
+      outputSpec.image ? ['cid', 'compute', output, '--store', 'true'] : ['cid', 'compute', output]
+    );
     await vbuildCli(['integrity', 'add-data-statement', '--data-cid', outputCid]);
-    const outputIsDir = fs.lstatSync(output).isDirectory();
-    const outputMetadata = {
-      name: 'Build Output',
-      assetType: outputIsDir ? 'Dataset' : 'Binary',
-    };
+    const outputMetadata = buildOutputMetadata(
+      defaultMetadata,
+      outputSpec.metadataPath
+        ? JSON.parse(fs.readFileSync(outputSpec.metadataPath, 'utf8'))
+        : undefined,
+      outputSpec.assetType
+    );
     const outputMetadataFile = 'output-metadata.json';
     fs.writeFileSync(outputMetadataFile, JSON.stringify(outputMetadata));
     await vbuildCli([

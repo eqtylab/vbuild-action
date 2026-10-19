@@ -14,6 +14,7 @@ import {
   ParentLink,
   jobArtifactName,
   parseListInput,
+  readOutputSpec,
   VCOMP_NOTARY_URL,
   waitForNotaryReady,
 } from './common';
@@ -114,6 +115,15 @@ async function run(): Promise<void> {
       throw new Error(
         `Invalid job ID(s) in \`parent-jobs\`: ${invalidParentJobs.join(', ')}. ` +
           'Job IDs may only contain letters, digits, `_` and `-`; separate them with commas or newlines.'
+      );
+    }
+
+    // Checked here so a bad combination fails before the build runs; the post
+    // step reads the same inputs again.
+    const outputSpec = readOutputSpec((name) => core.getInput(name));
+    if (outputSpec.image && core.getInput('embedded-output-blobs').trim()) {
+      throw new Error(
+        '`embedded-output-blobs` applies to an `output` path, not to `output-image`.'
       );
     }
 

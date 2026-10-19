@@ -16,6 +16,18 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ## [Unreleased]
 
+### Added
+
+- `output-image` registers a container image built in the job as the build output,
+  identified by its image ID, instead of a path.
+- `output-asset-type` and `output-metadata` set the build output's asset type and
+  add metadata fields from a JSON file written during the job.
+
+### Fixed
+
+- A single-file build output is registered as a `Binary` asset instead of `File`,
+  a type the viewer doesn't know and showed as Unknown.
+
 ### Changed
 
 - Replace the bundled `eqty-cli.AppImage` with a focused `vbuild-cli`, built from

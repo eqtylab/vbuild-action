@@ -7,9 +7,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { createVbuildCliRunner, exposeVbuildCli, preserveBaseline, removeTempDirs } = require(
-  process.env.VBUILD_TEST_COMMON
-);
+const {
+  buildOutputMetadata,
+  createVbuildCliRunner,
+  exposeVbuildCli,
+  imageDescriptor,
+  preserveBaseline,
+  readOutputSpec,
+  removeTempDirs,
+} = require(process.env.VBUILD_TEST_COMMON);
 
 test('later-step wrapper binds the session and preserves quoted paths and arguments', () => {
   const root = mkdtempSync(join(tmpdir(), "vbuild-'quoted path-"));
@@ -112,4 +118,62 @@ test('cleanup removes the session and other temporary directories', async () => 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('exactly one of output and output-image is accepted, with a valid asset type', () => {
+  const spec = (inputs) => readOutputSpec((name) => inputs[name] ?? '');
+  assert.deepEqual(spec({ output: 'dist' }), {
+    path: 'dist',
+    image: undefined,
+    assetType: undefined,
+    metadataPath: undefined,
+  });
+  assert.deepEqual(
+    spec({ 'output-image': 'app:ci', 'output-asset-type': 'Model', 'output-metadata': 'm.json' }),
+    {
+      path: undefined,
+      image: 'app:ci',
+      assetType: 'Model',
+      metadataPath: 'm.json',
+    }
+  );
+  assert.throws(() => spec({}), /exactly one/);
+  assert.throws(() => spec({ output: 'dist', 'output-image': 'app:ci' }), /exactly one/);
+  assert.throws(
+    () => spec({ output: 'dist', 'output-asset-type': 'Not a type' }),
+    /output-asset-type/
+  );
+});
+
+test('an image is identified by its image ID alone, in fixed bytes', () => {
+  const digest = 'sha256:' + 'a'.repeat(64);
+  // vbuild-scan-action writes these exact bytes for the image it scans.
+  assert.equal(imageDescriptor(digest), `{"imageId":"${digest}","type":"OCIImage"}`);
+  assert.throws(() => imageDescriptor('sha256:abc'), /Invalid image ID/);
+  assert.throws(() => imageDescriptor(''), /Invalid image ID/);
+});
+
+test('output metadata layers defaults, the metadata file and the asset type input', () => {
+  const defaults = { name: 'Build Output', assetType: 'Dataset' };
+  assert.deepEqual(buildOutputMetadata(defaults, undefined, undefined), defaults);
+  assert.deepEqual(
+    buildOutputMetadata(defaults, { name: 'Model weights', version: '2' }, 'Model'),
+    {
+      name: 'Model weights',
+      assetType: 'Model',
+      version: '2',
+    }
+  );
+  assert.deepEqual(
+    buildOutputMetadata(defaults, { assetType: 'Document' }, undefined).assetType,
+    'Document'
+  );
+  assert.throws(
+    () => buildOutputMetadata(defaults, ['not', 'an', 'object'], undefined),
+    /JSON object/
+  );
+  assert.throws(
+    () => buildOutputMetadata(defaults, { name: '' }, undefined),
+    /non-empty string `name`/
+  );
 });

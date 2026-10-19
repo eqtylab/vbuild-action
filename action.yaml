@@ -2,8 +2,17 @@ name: 'VBuild Action'
 description: 'Capture build provenance with vbuild-cli'
 inputs:
   output:
-    description: 'Path to the build output (file or directory)'
-    required: true
+    description: 'Path to the build output (file or directory). Set this or `output-image`.'
+    required: false
+  output-image:
+    description: 'A local container image (for example the tag given to `docker build`) to register as the build output instead of a path: it is identified by its image ID (as `docker image inspect` and Trivy report it), as an asset of type Binary. Set this or `output`.'
+    required: false
+  output-asset-type:
+    description: 'Asset type of the build output in the viewer (for example Binary, Dataset, Model). Default: Dataset for a directory, Binary for a file or image.'
+    required: false
+  output-metadata:
+    description: 'Path to a JSON object file, read when the job ends, whose fields are added to the build output metadata (for example name, version); `output-asset-type` takes precedence over its assetType.'
+    required: false
   signer:
     description: 'The DID to use for signing statements'
     required: true

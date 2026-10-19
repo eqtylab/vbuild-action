@@ -109,7 +109,10 @@ scanner results.
 
 | Input           | Description                                                                | Required |
 | --------------- | -------------------------------------------------------------------------- | -------- |
-| `output`        | Path to the build output (file or directory)                               | Yes      |
+| `output`        | Path to the build output (file or directory). Set this or `output-image`   | One of these |
+| `output-image`  | A local container image to register as the build output instead of a path (see [Typed outputs](#typed-outputs)) | One of these |
+| `output-asset-type` | Asset type shown in the viewer, such as `Binary`, `Dataset` or `Model` (default: `Dataset` for a directory, `Binary` for a file or image) | No |
+| `output-metadata` | Path to a JSON object file, read when the job ends, whose fields are added to the output's metadata | No |
 | `signer`        | The DID to use for signing statements (see value options below)            | Yes      |
 | `sudo`          | Run `vbuild-cli` commands through `sudo` (default: `false`)          | No       |
 | `soft-key`      | Hex-encoded secp256r1 private key (required when `signer` is `soft-key`)   | No       |
@@ -129,6 +132,39 @@ with:
   embedded-output-blobs: |
     model.bin
     tokenizer.json
+```
+
+### Typed outputs
+
+The build output appears in the viewer under the name `Build Output`, as a
+`Dataset` (directory) or `Binary` (file). `output-asset-type` sets another type,
+and `output-metadata` names a JSON file whose fields (for example `name` or
+`version`) are added to its metadata. The file is read when the job ends, so a
+build step can write values it only knows after building:
+
+```yaml
+with:
+  output: model.safetensors
+  output-asset-type: Model
+  output-metadata: model-metadata.json # {"name": "Classifier", "version": "2.1.0"}
+  signer: vcomp-notary
+```
+
+`output-image` registers a container image built in the job, such as
+`docker build -t app:ci .` on VBuild runners, as the output instead of a path.
+The image is identified by its image ID (as `docker image inspect` and Trivy
+report it), written as `{"imageId":"sha256:…","type":"OCIImage"}` and stored in
+the manifest; its tag and repository digests go in the metadata. Nothing is
+saved or uploaded. vbuild-scan-action identifies the image it scans with the
+same bytes, so a later job that scans the image with `parent-jobs` set to this
+job takes this job's output node as its input.
+
+```yaml
+- uses: eqtylab/vbuild-action@vX
+  with:
+    output-image: app:ci
+    signer: vcomp-notary
+- run: docker build -t app:ci .
 ```
 
 ### `signer` value options
