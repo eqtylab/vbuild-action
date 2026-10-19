@@ -393,7 +393,7 @@ async function run(): Promise<void> {
     const outputIsDir = fs.lstatSync(output).isDirectory();
     const outputMetadata = {
       name: 'Build Output',
-      assetType: outputIsDir ? 'Dataset' : 'File',
+      assetType: outputIsDir ? 'Dataset' : 'Binary',
     };
     const outputMetadataFile = 'output-metadata.json';
     fs.writeFileSync(outputMetadataFile, JSON.stringify(outputMetadata));
