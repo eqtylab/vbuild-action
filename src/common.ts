@@ -2,29 +2,89 @@ import * as core from '@actions/core';
 import * as exec from '@actions/exec';
 import * as path from 'path';
 import * as fs from 'fs';
-
-// Paths within the extracted nix store
-// TODO: manage everything with app image better
-export const GLIBC_STORE_PATH = 'nix/store/8p33is69mjdw3bi1wmi8v2zpsxir8nwd-glibc-2.40-66';
-export const EQTY_CLI_STORE_PATH = 'nix/store/d0nkyqp3qbbs8kk6azj90s364f06xgy4-eqty-cli-0.0.0';
+import * as os from 'os';
 
 // URL of the vcomp-notary HTTP service running on the runner.
 export const VCOMP_NOTARY_URL = 'http://127.0.0.1:8066';
 
-/**
- * Create a wrapper function for running eqty-cli commands with logging.
- */
-export function createEqtyCliRunner(
-  squashfsPath: string,
+/** Run the invocation-scoped CLI; stdout contains only command results. */
+export function createVbuildCliRunner(
+  binaryPath: string,
+  sessionPath: string,
   useSudo = false
-): (args: string[]) => Promise<string> {
-  return async (args: string[]): Promise<string> => {
-    const command = useSudo ? 'sudo eqty-cli' : 'eqty-cli';
-    core.info(`Running: ${command} ${args.join(' ')}...`);
-    const output = await runEqtyCli(squashfsPath, args, useSudo);
-    core.info(`done.`);
-    return output;
+): (args: string[], env?: Record<string, string>) => Promise<string> {
+  return async (args, env = {}): Promise<string> => {
+    core.info(`Running vbuild-cli ${args[0]} ${args[1] ?? ''}...`);
+    const fullArgs = ['--session', sessionPath, ...args];
+    const inheritedEnv: Record<string, string> = {};
+    for (const [name, value] of Object.entries(process.env)) {
+      if (value !== undefined) inheritedEnv[name] = value;
+    }
+    const result = await exec.getExecOutput(
+      useSudo ? 'sudo' : binaryPath,
+      useSudo ? ['--preserve-env=VBUILD_SOFT_KEY', binaryPath, ...fullArgs] : fullArgs,
+      { env: { ...inheritedEnv, ...env }, silent: true, ignoreReturnCode: true }
+    );
+    if (result.stderr) core.info(result.stderr.trim());
+    if (result.exitCode !== 0) {
+      throw new Error(`vbuild-cli exited with code ${result.exitCode}: ${result.stderr}`);
+    }
+    return result.stdout.trim();
   };
+}
+
+/** Directory for the action's temporary files; the runner empties it after each job. */
+export function actionTempDir(): string {
+  return process.env.RUNNER_TEMP || os.tmpdir();
+}
+
+/**
+ * Remove the session (which holds the signing key) and the action's other
+ * temporary directories. A sudo session is root-owned, so it is removed with
+ * sudo. Failures only warn: cleanup must not mask the step's own result.
+ */
+export async function removeTempDirs(
+  sessionPath: string,
+  useSudo: boolean,
+  otherDirs: string[] = []
+): Promise<void> {
+  for (const dir of [sessionPath, ...otherDirs]) {
+    if (!dir) continue;
+    try {
+      if (dir === sessionPath && useSudo) {
+        const exitCode = await exec.exec('sudo', ['rm', '-rf', '--', dir], {
+          silent: true,
+          ignoreReturnCode: true,
+        });
+        if (exitCode !== 0) throw new Error(`sudo rm exited with code ${exitCode}`);
+      } else {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    } catch (err) {
+      core.warning(`Could not remove ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
+function shellQuote(value: string): string {
+  return "'" + value.replace(/'/g, "'\"'\"'") + "'";
+}
+
+/** Publish a session-bound wrapper for later steps, including composite actions. */
+export function exposeVbuildCli(binaryPath: string, sessionPath: string, useSudo: boolean): string {
+  // Keep the wrapper outside the session: with sudo, `init` makes the session
+  // root-owned and private, and later steps reach it only through this wrapper.
+  const binDir = fs.mkdtempSync(path.join(path.dirname(sessionPath), 'vbuild-bin-'));
+  const wrapper = path.join(binDir, 'vbuild-cli');
+  fs.writeFileSync(
+    wrapper,
+    `#!/bin/sh\nexec ${useSudo ? 'sudo ' : ''}${shellQuote(binaryPath)} --session ${shellQuote(sessionPath)} --append-only "$@"\n`,
+    { mode: 0o755 }
+  );
+  core.addPath(binDir);
+  core.exportVariable('VBUILD_SESSION', sessionPath);
+  core.setOutput('vbuild-cli', wrapper);
+  return wrapper;
 }
 
 /**
@@ -217,61 +277,6 @@ export function createDsseSlsaPredicateFromEnv(
   };
 }
 
-/**
- * Run eqty-cli with the correct linker and library paths.
- *
- * AppImages normally use FUSE to mount themselves, but GitHub Actions runners
- * don't support FUSE or user namespaces. We work around this by:
- * 1. Extracting the AppImage using --appimage-extract
- * 2. Running the binary directly using the bundled glibc's dynamic linker
- *    with the library paths from the extracted nix store
- */
-async function runEqtyCli(squashfsPath: string, args: string[], useSudo = false): Promise<string> {
-  const linkerPath = path.join(squashfsPath, GLIBC_STORE_PATH, 'lib/ld-linux-x86-64.so.2');
-  const binaryPath = path.join(squashfsPath, EQTY_CLI_STORE_PATH, 'bin/eqty-cli');
-  const nixStorePath = path.join(squashfsPath, 'nix/store');
-
-  const libPath = findLibPaths(nixStorePath);
-
-  const fullArgs = ['--library-path', libPath, binaryPath, ...args];
-
-  const result = useSudo
-    ? await exec.getExecOutput('sudo', [linkerPath, ...fullArgs])
-    : await exec.getExecOutput(linkerPath, fullArgs);
-  if (result.exitCode !== 0) {
-    throw new Error(`eqty-cli exited with code ${result.exitCode}: ${result.stderr}`);
-  }
-  return result.stdout.trim();
-}
-
-/**
- * Find all 'lib' directories in the nix store for library path resolution.
- */
-function findLibPaths(nixStorePath: string): string {
-  const libPaths: string[] = [];
-
-  function searchDir(dir: string): void {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const fullPath = path.join(dir, entry.name);
-        if (entry.name === 'lib') {
-          libPaths.push(fullPath);
-        }
-        // Continue searching subdirectories
-        try {
-          searchDir(fullPath);
-        } catch {
-          // Ignore permission errors
-        }
-      }
-    }
-  }
-
-  searchDir(nixStorePath);
-  return libPaths.join(':');
-}
-
 // Name of the manifest file inside the uploaded artifact.
 export const MANIFEST_FILE = 'vbuild-manifest.json';
 
@@ -338,4 +343,109 @@ export function findTerminalOutputCids(manifest: unknown): string[] {
   const consumed = new Set(computations.flatMap((s) => toCidList(s.input)));
   const outputs = new Set(computations.flatMap((s) => toCidList(s.output)));
   return Array.from(outputs).filter((cid) => !consumed.has(cid));
+}
+
+/** Retain the main step's exact statements, contexts and blobs during finalization. */
+export interface ManifestEnvelope {
+  version: string;
+  statements: Record<string, unknown>;
+  contexts: Record<string, unknown>;
+  blobs: Record<string, unknown>;
+  anchors?: unknown[];
+  [key: string]: unknown;
+}
+
+export function preserveBaseline(
+  current: ManifestEnvelope,
+  baseline: ManifestEnvelope
+): ManifestEnvelope {
+  if (current.version !== baseline.version) throw new Error('Manifest baseline version mismatch');
+  return {
+    ...current,
+    statements: { ...current.statements, ...baseline.statements },
+    contexts: { ...current.contexts, ...baseline.contexts },
+    blobs: { ...current.blobs, ...baseline.blobs },
+    ...(current.anchors || baseline.anchors
+      ? { anchors: [...(current.anchors || []), ...(baseline.anchors || [])] }
+      : {}),
+  };
+}
+
+/** What the job registers as its build output: a path, or a local container image. */
+export interface OutputSpec {
+  path?: string;
+  image?: string;
+  assetType?: string;
+  metadataPath?: string;
+}
+
+/**
+ * Read and check the output inputs. Exactly one of `output` and `output-image`
+ * is set; `output-metadata` is a path to a JSON file read when the post step
+ * runs, so it can hold values the job computes after the main step.
+ */
+export function readOutputSpec(getInput: (name: string) => string): OutputSpec {
+  const outputPath = getInput('output').trim();
+  const image = getInput('output-image').trim();
+  const assetType = getInput('output-asset-type').trim();
+  const metadataPath = getInput('output-metadata').trim();
+  if (Boolean(outputPath) === Boolean(image)) {
+    throw new Error(
+      'Set exactly one of `output` (a file or directory) and `output-image` (a local image).'
+    );
+  }
+  if (assetType && !/^[A-Za-z][A-Za-z0-9]*$/.test(assetType)) {
+    throw new Error(
+      `Invalid \`output-asset-type\` ${JSON.stringify(assetType)}: use a type name such as Binary or Dataset.`
+    );
+  }
+  return {
+    path: outputPath || undefined,
+    image: image || undefined,
+    assetType: assetType || undefined,
+    metadataPath: metadataPath || undefined,
+  };
+}
+
+/**
+ * The bytes that identify a container image in a manifest: its image ID and
+ * nothing else, compact with fixed key order. The image ID is what the engine
+ * and Trivy both report for a local image (the config digest on podman and
+ * classic Docker, the index digest on Docker's containerd image store), and it
+ * does not change when the image is tagged, so vbuild-scan-action writes these
+ * same bytes for the image it scans and both get the same CID.
+ */
+export function imageDescriptor(imageId: string): string {
+  if (!/^sha256:[0-9a-f]{64}$/.test(imageId)) {
+    throw new Error(`Invalid image ID ${JSON.stringify(imageId)}`);
+  }
+  return JSON.stringify({ imageId, type: 'OCIImage' });
+}
+
+/**
+ * Metadata for the build output: the defaults, then the fields of the
+ * `output-metadata` file, then `output-asset-type`, each overriding the last.
+ */
+export function buildOutputMetadata(
+  defaults: Record<string, unknown>,
+  fileMetadata: unknown,
+  assetType: string | undefined
+): Record<string, unknown> {
+  if (
+    fileMetadata !== undefined &&
+    (typeof fileMetadata !== 'object' || fileMetadata === null || Array.isArray(fileMetadata))
+  ) {
+    throw new Error('`output-metadata` must be a JSON object.');
+  }
+  const metadata: Record<string, unknown> = {
+    ...defaults,
+    ...((fileMetadata as Record<string, unknown> | undefined) ?? {}),
+    ...(assetType ? { assetType } : {}),
+  };
+  for (const key of ['name', 'assetType']) {
+    if (typeof metadata[key] !== 'string' || !(metadata[key] as string).trim()) {
+      throw new Error(`Build output metadata needs a non-empty string \`${key}\`.`);
+    }
+  }
+  return metadata;
 }

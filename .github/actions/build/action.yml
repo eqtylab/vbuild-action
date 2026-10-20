@@ -15,12 +15,37 @@ runs:
       shell: bash
       run: npm ci
 
+    - name: Install the pinned Rust toolchain
+      shell: bash
+      working-directory: cli
+      run: rustup show active-toolchain
+
+    - name: Keep Rust build outputs outside the recorded repository
+      shell: bash
+      run: echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../vbuild-cli-target" >> "$GITHUB_ENV"
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: cli -> ../../vbuild-cli-target
+
+    - name: Test the CLI
+      shell: bash
+      working-directory: cli
+      run: |
+        cargo fmt --check
+        cargo clippy --locked --all-targets -- -D warnings
+        cargo test --locked
+
+    - name: Test the action runtime interface
+      shell: bash
+      run: npm run test:runtime
+
     - name: Build
       shell: bash
       run: npm run build
 
-    # dist/ is self-contained (ncc bundles the dependencies). Remove node_modules
+    # Both the JS and CLI runtime dependencies are bundled in dist/. Remove caches
     # so it doesn't end up in the repository input vbuild-action records.
-    - name: Remove node_modules
+    - name: Remove build dependencies
       shell: bash
       run: rm -rf node_modules

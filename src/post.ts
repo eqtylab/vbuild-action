@@ -1,6 +1,7 @@
+import { publishSharedManifest, SHARED_MANIFEST_MAX_ATTEMPTS } from './sharedManifest';
 import * as core from '@actions/core';
 import * as artifact from '@actions/artifact';
-import * as os from 'os';
+import * as exec from '@actions/exec';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -8,14 +9,20 @@ import * as zlib from 'zlib';
 import { sign as sigstoreSign } from 'sigstore';
 import {
   createDsseSlsaPredicateFromEnv,
-  createEqtyCliRunner,
+  createVbuildCliRunner,
+  preserveBaseline,
+  actionTempDir,
+  buildOutputMetadata,
   getGitHubContext,
+  imageDescriptor,
   LinkMode,
   MANIFEST_FILE,
   OUTPUTS_FILE,
   ParentLink,
   jobArtifactName,
   parseListInput,
+  readOutputSpec,
+  removeTempDirs,
   waitForNotaryReady,
 } from './common';
 
@@ -24,7 +31,6 @@ import {
 const OIDC_TOKEN_AUDIENCE = 'sigstore';
 const OIDC_TOKEN_MAX_ATTEMPTS = 5;
 
-const SHARED_MANIFEST_MAX_ATTEMPTS = 5;
 const VIEWER_URL = 'https://vbuild-viewer.vercel.app';
 // GitHub drops a step summary larger than 1 MiB; leave room for the text around the link.
 const MAX_SUMMARY_LINK_LENGTH = 1_000_000;
@@ -175,178 +181,6 @@ function sleepRandom(minMs: number, maxMs: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Every artifact named `name` in this run, newest first. Concurrent uploads can leave more than one
-// artifact with the same name.
-async function listCopies(
-  client: artifact.ArtifactClient,
-  name: string
-): Promise<artifact.Artifact[]> {
-  const { artifacts } = await client.listArtifacts();
-  return artifacts.filter((a) => a.name === name).sort((a, b) => b.id - a.id);
-}
-
-const sameIds = (a: artifact.Artifact[], b: artifact.Artifact[]) =>
-  a.length === b.length && a.every((copy, i) => copy.id === b[i].id);
-
-// Another job deleted the artifact between our listing it and downloading it.
-class ArtifactGoneError extends Error {}
-
-async function downloadManifest(
-  client: artifact.ArtifactClient,
-  found: artifact.Artifact,
-  dir: string
-): Promise<string | null> {
-  try {
-    await client.downloadArtifact(found.id, { path: dir, expectedHash: found.digest });
-  } catch (err) {
-    // Deleted before the download looked it up (ArtifactNotFoundError) or while
-    // it was fetching the download URL (a 404).
-    if (
-      err instanceof artifact.ArtifactNotFoundError ||
-      /\(404\)|not found/i.test(err instanceof Error ? err.message : String(err))
-    ) {
-      throw new ArtifactGoneError(`Artifact ${found.name} (${found.id}) is gone.`);
-    }
-    throw err;
-  }
-  const manifestPath = path.join(dir, MANIFEST_FILE);
-  return fs.existsSync(manifestPath) ? manifestPath : null;
-}
-
-function statementIds(manifestPath: string): string[] {
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  return Object.keys(manifest.statements ?? {});
-}
-
-/**
- * Merge this job's manifest into the run-wide `artifact-name` artifact, so that
- * artifact always holds the union of every job's manifest in the run.
- *
- * Artifacts are immutable, so this downloads the current shared manifest,
- * merges ours in, deletes the old artifact and uploads the merged one. There is
- * no atomic compare-and-swap, so concurrent jobs are handled optimistically:
- * retry if the shared artifact changed while merging or the upload collides,
- * then re-check after a random delay that our statements survived. Racing
- * uploads can briefly leave several copies of the shared artifact (or none,
- * between another job's delete and upload); every copy is merged in, so the
- * next attempt consolidates them into one. Children never read the shared
- * artifact (they use the per-job artifacts), so a lost update here only
- * affects the run-wide view.
- */
-async function publishSharedManifest(
-  client: artifact.ArtifactClient,
-  name: string,
-  ownManifest: string,
-  ownOutputs: Record<string, unknown>,
-  sigstoreBundlePath: string | undefined,
-  eqtyCli: (args: string[]) => Promise<string>
-): Promise<string | null> {
-  const workRoot = fs.mkdtempSync(
-    path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'vbuild-shared-')
-  );
-  const ownStatements = statementIds(ownManifest);
-
-  for (let attempt = 1; attempt <= SHARED_MANIFEST_MAX_ATTEMPTS; attempt++) {
-    const dir = fs.mkdtempSync(path.join(workRoot, 'attempt-'));
-    let copies = await listCopies(client, name);
-    if (copies.length === 0 && attempt > 1) {
-      // Another job may be between deleting and re-uploading the shared artifact; don't
-      // replace its union with our manifest alone.
-      await sleepRandom(1000, 5000);
-      copies = await listCopies(client, name);
-    }
-
-    const merged = path.join(dir, MANIFEST_FILE);
-    fs.copyFileSync(ownManifest, merged);
-    let copyGone = false;
-    for (const copy of copies) {
-      const copyDir = path.join(dir, `copy-${copy.id}`);
-      let copyManifest: string | null;
-      try {
-        copyManifest = await downloadManifest(client, copy, copyDir);
-      } catch (err) {
-        if (!(err instanceof ArtifactGoneError)) throw err;
-        copyGone = true;
-        break;
-      }
-      if (copyManifest) {
-        const next = path.join(dir, `merged-${copy.id}.json`);
-        await eqtyCli(['manifest', 'merge', merged, copyManifest, '--out', next]);
-        fs.renameSync(next, merged);
-      }
-    }
-    // Another job replaced the shared artifact while we were downloading it.
-    if (copyGone) {
-      core.info(`Shared manifest ${name} changed while downloading; retrying.`);
-      await sleepRandom(1000, 5000);
-      continue;
-    }
-
-    const files = [merged];
-    const outputs = path.join(dir, 'vbuild-outputs.json');
-    const manifestCid = await eqtyCli(['cid', 'compute', merged]);
-    fs.writeFileSync(outputs, JSON.stringify({ ...ownOutputs, manifestCid }));
-    files.push(outputs);
-    if (sigstoreBundlePath) {
-      const bundle = path.join(dir, path.basename(sigstoreBundlePath));
-      fs.copyFileSync(sigstoreBundlePath, bundle);
-      files.push(bundle);
-    }
-
-    // Retry if another job replaced the shared artifact while we were merging.
-    if (!sameIds(await listCopies(client, name), copies)) {
-      core.info(`Shared manifest ${name} changed while merging; retrying.`);
-      await sleepRandom(1000, 5000);
-      continue;
-    }
-
-    // Delete every copy we merged (deleteArtifact removes the newest copy by name).
-    const mergedIds = new Set(copies.map((copy) => copy.id));
-    let deletedUnmerged = false;
-    for (let i = 0; i < copies.length && !deletedUnmerged; i++) {
-      const { id } = await client.deleteArtifact(name);
-      deletedUnmerged = !mergedIds.has(id);
-    }
-    if (deletedUnmerged) {
-      core.warning(`Deleted a shared manifest ${name} copy that was not merged; retrying.`);
-      continue;
-    }
-
-    try {
-      await client.uploadArtifact(name, files, dir);
-    } catch (err) {
-      core.info(`Upload of shared manifest ${name} failed (${describeError(err)}); retrying.`);
-      await sleepRandom(1000, 5000);
-      continue;
-    }
-
-    // Check that a concurrent job didn't overwrite our update or upload a second copy.
-    await sleepRandom(2000, 5000);
-    const published = await listCopies(client, name);
-    if (published.length > 1) {
-      core.info(`Found ${published.length} copies of shared manifest ${name}; merging them.`);
-      continue;
-    }
-    // If it's already gone, another job replaced it: fall through and retry.
-    const publishedManifest =
-      published.length === 1
-        ? await downloadManifest(client, published[0], path.join(dir, 'published')).catch((err) => {
-            if (err instanceof ArtifactGoneError) return null;
-            throw err;
-          })
-        : null;
-    if (publishedManifest) {
-      const publishedStatements = new Set(statementIds(publishedManifest));
-      if (ownStatements.every((id) => publishedStatements.has(id))) {
-        return publishedManifest;
-      }
-    }
-    core.info(`Shared manifest ${name} was overwritten by another job; retrying.`);
-  }
-
-  return null;
-}
-
 // A cold first link can take the service a GitHub lookup and a Key Vault
 // signature.
 const LINK_SERVICE_TIMEOUT_MS = 30_000;
@@ -489,22 +323,33 @@ function findOutputFilesMatchingNames(outputPath: string, filenames: Set<string>
 }
 
 async function run(): Promise<void> {
+  // Removed when the step ends, after finalization has used them.
+  const sessionPath = core.getState('sessionPath');
+  const tempDirs: string[] = JSON.parse(core.getState('tempDirs') || '[]');
   try {
     // Retrieve state from main step
-    const extractDir = core.getState('extractDir');
+    const binaryPath = core.getState('binaryPath');
     const inputCid = core.getState('inputCid');
     const signer = core.getState('signer');
     const parentOutputCids: string[] = JSON.parse(core.getState('parentOutputCids') || '[]');
     const parentLinks: ParentLink[] = JSON.parse(core.getState('parentLinks') || '[]');
 
     // Check if main step completed successfully
-    if (!extractDir || !inputCid || !signer) {
+    if (!sessionPath || !binaryPath || !inputCid || !signer) {
       core.warning('Main step did not complete successfully. Skipping post step.');
       return;
     }
 
+    const baselinePath = core.getState('baselinePath');
+    const baselineDigest = core.getState('baselineDigest');
+    const baselineBytes = fs.readFileSync(baselinePath);
+    if (crypto.createHash('sha256').update(baselineBytes).digest('hex') !== baselineDigest) {
+      throw new Error('The original manifest baseline changed; refusing to publish.');
+    }
+    const baselineManifest = JSON.parse(baselineBytes.toString('utf8'));
+
     // Get inputs
-    const output = core.getInput('output', { required: true });
+    const outputSpec = readOutputSpec((name) => core.getInput(name));
     const artifactName = core.getInput('artifact-name') || 'vbuild-manifest';
     const parentJobs = parseListInput(core.getInput('parent-jobs'));
     const slsaProvenance = core.getBooleanInput('slsa-provenance');
@@ -521,12 +366,11 @@ async function run(): Promise<void> {
     }
 
     // Check if output exists
-    if (!fs.existsSync(output)) {
-      core.warning(`Build output not found at ${output}. Skipping post step.`);
+    if (outputSpec.path && !fs.existsSync(outputSpec.path)) {
+      core.warning(`Build output not found at ${outputSpec.path}. Skipping post step.`);
       return;
     }
 
-    const squashfsPath = path.join(extractDir, 'squashfs-root');
     const {
       repoOwner,
       repoName,
@@ -539,29 +383,59 @@ async function run(): Promise<void> {
       ciRunUrl,
     } = getGitHubContext();
 
-    const eqtyCli = createEqtyCliRunner(squashfsPath, useSudo);
+    const vbuildCli = createVbuildCliRunner(binaryPath, sessionPath, useSudo);
     const embeddedOutputBlobFilenames = new Set(parseListInput(embeddedOutputBlobInput));
 
     if (signer === 'vcomp-notary') {
       await waitForNotaryReady();
     }
 
-    // Set active DID (needed for signing in post step)
-    core.info(`Setting active DID: ${signer}`);
-    await eqtyCli(['did', 'set-active', signer]);
-
-    // Register build output
-    core.info(`Registering build output: ${output}`);
-    const outputCid = await eqtyCli(['cid', 'compute', output]);
-    await eqtyCli(['integrity', 'add-data-statement', '--data-cid', outputCid]);
-    const outputIsDir = fs.lstatSync(output).isDirectory();
-    const outputMetadata = {
-      name: 'Build Output',
-      assetType: outputIsDir ? 'Dataset' : 'File',
-    };
+    // Register build output: the path, or a file identifying the image.
+    let output: string;
+    let defaultMetadata: Record<string, unknown>;
+    if (outputSpec.image) {
+      const image = outputSpec.image;
+      const inspected = await exec.getExecOutput(
+        'docker',
+        ['image', 'inspect', '--format', '{{json .}}', image],
+        { silent: true }
+      );
+      const details = JSON.parse(inspected.stdout) as { Id?: string; RepoDigests?: unknown };
+      const imageId = details.Id ?? '';
+      output = path.join(actionTempDir(), `vbuild-output-image-${process.pid}.json`);
+      fs.writeFileSync(output, imageDescriptor(imageId));
+      defaultMetadata = {
+        name: image,
+        assetType: 'Binary',
+        type: 'OCIImage',
+        reference: image,
+        imageId,
+        repoDigests: Array.isArray(details.RepoDigests) ? details.RepoDigests : [],
+      };
+      core.info(`Registering image ${image} (${imageId}) as the build output`);
+    } else {
+      output = outputSpec.path as string;
+      defaultMetadata = {
+        name: 'Build Output',
+        assetType: fs.lstatSync(output).isDirectory() ? 'Dataset' : 'Binary',
+      };
+      core.info(`Registering build output: ${output}`);
+    }
+    // An image's identifying file is small; store it so the manifest shows it.
+    const outputCid = await vbuildCli(
+      outputSpec.image ? ['cid', 'compute', output, '--store', 'true'] : ['cid', 'compute', output]
+    );
+    await vbuildCli(['integrity', 'add-data-statement', '--data-cid', outputCid]);
+    const outputMetadata = buildOutputMetadata(
+      defaultMetadata,
+      outputSpec.metadataPath
+        ? JSON.parse(fs.readFileSync(outputSpec.metadataPath, 'utf8'))
+        : undefined,
+      outputSpec.assetType
+    );
     const outputMetadataFile = 'output-metadata.json';
     fs.writeFileSync(outputMetadataFile, JSON.stringify(outputMetadata));
-    await eqtyCli([
+    await vbuildCli([
       'integrity',
       'add-metadata-statement',
       '--subject',
@@ -582,7 +456,7 @@ async function run(): Promise<void> {
       const slsaPredicateFile = 'slsa-predicate.json';
       fs.writeFileSync(slsaPredicateFile, JSON.stringify(slsaPredicate));
       const slsaDsseFile = 'slsa-attestation.json';
-      await eqtyCli([
+      await vbuildCli([
         'in-toto-attestation',
         'sign',
         '--subject-name',
@@ -598,15 +472,15 @@ async function run(): Promise<void> {
       ]);
 
       // Register SLSA attestation
-      slsaDsseCid = await eqtyCli(['cid', 'compute', slsaDsseFile, '--store', 'true']);
-      await eqtyCli(['integrity', 'add-data-statement', '--data-cid', slsaDsseCid]);
+      slsaDsseCid = await vbuildCli(['cid', 'compute', slsaDsseFile, '--store', 'true']);
+      await vbuildCli(['integrity', 'add-data-statement', '--data-cid', slsaDsseCid]);
       const slsaAttestationMetadata = {
         name: 'SLSA Attestation',
         assetType: 'Attestation',
       };
       const slsaAttestationMetadataFile = 'slsa-attestation-metadata.json';
       fs.writeFileSync(slsaAttestationMetadataFile, JSON.stringify(slsaAttestationMetadata));
-      await eqtyCli([
+      await vbuildCli([
         'integrity',
         'add-metadata-statement',
         '--subject',
@@ -677,21 +551,21 @@ async function run(): Promise<void> {
           }
 
           // Register Sigstore bundle
-          sigstoreBundleCid = await eqtyCli([
+          sigstoreBundleCid = await vbuildCli([
             'cid',
             'compute',
             sigstoreBundleFile,
             '--store',
             'true',
           ]);
-          await eqtyCli(['integrity', 'add-data-statement', '--data-cid', sigstoreBundleCid]);
+          await vbuildCli(['integrity', 'add-data-statement', '--data-cid', sigstoreBundleCid]);
           const sigstoreBundleMetadata = {
             name: 'Sigstore Bundle',
             assetType: 'Attestation',
           };
           const sigstoreBundleMetadataFile = 'sigstore-bundle-metadata.json';
           fs.writeFileSync(sigstoreBundleMetadataFile, JSON.stringify(sigstoreBundleMetadata));
-          await eqtyCli([
+          await vbuildCli([
             'integrity',
             'add-metadata-statement',
             '--subject',
@@ -719,7 +593,7 @@ async function run(): Promise<void> {
       } else {
         core.info(`Embedding ${matchingOutputFiles.length} output blob(s) in manifest.`);
         for (const matchingOutputFile of matchingOutputFiles) {
-          await eqtyCli(['cid', 'compute', matchingOutputFile, '--store', 'true']);
+          await vbuildCli(['cid', 'compute', matchingOutputFile, '--store', 'true']);
         }
       }
     } else {
@@ -729,7 +603,7 @@ async function run(): Promise<void> {
     // Create computation statement for build
     core.info(`Creating computation statement with output: ${output}`);
     const computationInputs = Array.from(new Set([inputCid, ...parentOutputCids]));
-    const computeUrn = await eqtyCli([
+    const computeUrn = await vbuildCli([
       'integrity',
       'add-computation-statement',
       '--input',
@@ -753,7 +627,7 @@ async function run(): Promise<void> {
     };
     const computationMetadataFile = 'computation-metadata.json';
     fs.writeFileSync(computationMetadataFile, JSON.stringify(computationMetadata));
-    await eqtyCli([
+    await vbuildCli([
       'integrity',
       'add-metadata-statement',
       '--subject',
@@ -765,17 +639,17 @@ async function run(): Promise<void> {
     // Generate manifest
     const manifestFile = MANIFEST_FILE;
     core.info('Generating manifest...');
-    await eqtyCli(['manifest', 'generate', '--file', manifestFile]);
+    await vbuildCli(['manifest', 'generate', '--file', manifestFile]);
 
     if (slsaDsseCid) {
       const tmpManifestFile = 'tmp-manifest.json';
       fs.renameSync(manifestFile, tmpManifestFile);
-      await eqtyCli([
+      await vbuildCli([
         'manifest',
         'add-stored-blob',
         slsaDsseCid,
         tmpManifestFile,
-        '--file',
+        '--out',
         manifestFile,
       ]);
       fs.unlinkSync(tmpManifestFile);
@@ -784,20 +658,27 @@ async function run(): Promise<void> {
     if (sigstoreBundleCid) {
       const tmpManifestFileWithSigstoreBundle = 'tmp-manifest-with-sigstore-bundle.json';
       fs.renameSync(manifestFile, tmpManifestFileWithSigstoreBundle);
-      await eqtyCli([
+      await vbuildCli([
         'manifest',
         'add-stored-blob',
         sigstoreBundleCid,
         tmpManifestFileWithSigstoreBundle,
-        '--file',
+        '--out',
         manifestFile,
       ]);
       fs.unlinkSync(tmpManifestFileWithSigstoreBundle);
     }
 
+    // Extensions can append evidence, but cannot replace or remove the original records.
+    const generatedManifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    fs.writeFileSync(
+      manifestFile,
+      JSON.stringify(preserveBaseline(generatedManifest, baselineManifest), null, 2)
+    );
+
     // Surface the final manifest CID so callers can record it on published
     // artifacts (compute-only; the manifest itself is the uploaded artifact).
-    const manifestCid = await eqtyCli(['cid', 'compute', manifestFile]);
+    const manifestCid = await vbuildCli(['cid', 'compute', manifestFile]);
     core.setOutput('manifest-cid', manifestCid);
 
     // Choose how the summary links to the viewer. The root job of a chain asks
@@ -827,6 +708,7 @@ async function run(): Promise<void> {
     fs.writeFileSync(
       outputsFile,
       JSON.stringify({
+        artifactName,
         manifestCid,
         rekorLogIndex: rekorLogIndex ?? null,
         rekorLogId: rekorLogId ?? null,
@@ -850,6 +732,8 @@ async function run(): Promise<void> {
     // uploaded, so a failure here only warns.
     core.info(`Merging manifest into shared artifact ${artifactName}...`);
     let sharedManifest: string | null = null;
+    const sharedWorkDir = fs.mkdtempSync(path.join(actionTempDir(), 'vbuild-shared-'));
+    tempDirs.push(sharedWorkDir);
     try {
       sharedManifest = await publishSharedManifest(
         artifactClient,
@@ -857,7 +741,9 @@ async function run(): Promise<void> {
         manifestFile,
         JSON.parse(fs.readFileSync(outputsFile, 'utf8')),
         sigstoreBundlePath,
-        eqtyCli
+        vbuildCli,
+        undefined,
+        sharedWorkDir
       );
       if (sharedManifest) {
         core.info('Shared manifest updated successfully.');
@@ -992,6 +878,14 @@ async function run(): Promise<void> {
     } else {
       core.setFailed('An unexpected error occurred');
     }
+  } finally {
+    let useSudo = false;
+    try {
+      useSudo = core.getBooleanInput('sudo');
+    } catch {
+      // An invalid input already failed the step; the session still needs removing.
+    }
+    await removeTempDirs(sessionPath, useSudo, tempDirs);
   }
 }
 

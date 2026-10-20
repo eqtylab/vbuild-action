@@ -16,6 +16,49 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ## [Unreleased]
 
+### Added
+
+- `output-image` registers a container image built in the job as the build output,
+  identified by its image ID, instead of a path.
+- `output-asset-type` and `output-metadata` set the build output's asset type and
+  add metadata fields from a JSON file written during the job.
+
+### Fixed
+
+- A single-file build output is registered as a `Binary` asset instead of `File`,
+  a type the viewer doesn't know and showed as Unknown.
+
+### Changed
+
+- Replace the bundled `eqty-cli.AppImage` with a focused `vbuild-cli`, built from
+  Rust source in this repository and included in `dist/cli/` only on build refs
+  and release tags. It uses the Integrity crates directly, with P-256 and
+  VComp-notary signers enabled and no dependency on `eqty-cli` or its core crate.
+  Each action invocation now uses a private session instead of the shared
+  `~/.eqty-cli` store. State manually placed in that old store is no longer
+  included in the manifest.
+
+### Added
+
+- Expose a session-bound `vbuild-cli` wrapper, `input-cid` and `vbuild-cli` outputs,
+  and `VBUILD_INPUT_CID`/`VBUILD_SESSION` for later steps. `output add` registers
+  named embedded reports as additional computation outputs; `credential add`
+  verifies and registers independently issued credentials in the final manifest.
+  `credential issue` signs and registers caller-supplied typed claims with the
+  invocation's signer; scanner schema and policy validation stay with the caller.
+  The workflow-facing wrapper permits only these append operations and `input add`.
+  Original main-step evidence is preserved from a digest-checked baseline when
+  finalizing, and existing session records reject conflicting writes. The
+  `IdentityAttestation` type is reserved for the notary's own credentials. The
+  session lives under `RUNNER_TEMP`, is root-owned with `sudo: true`, and is
+  removed together with the action's other temporary files when the post step ends.
+
+### Fixed
+
+- Recover the shared run manifest from immutable per-job artifacts when concurrent
+  final jobs race to publish. Retries retain previously collected records and
+  verify the complete published union, including contexts and blobs.
+
 ## [0.15.0] - 2026-10-06
 
 ### Added

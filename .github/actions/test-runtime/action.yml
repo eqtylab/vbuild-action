@@ -1,0 +1,11 @@
+name: Load the tested VBuild runtime
+description: Share one compiled runtime across the workflow's behavioral tests.
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: vbuild-test-runtime
+        path: ${{ runner.temp }}/vbuild-test-runtime
+    - shell: bash
+      run: tar -xzf "$RUNNER_TEMP/vbuild-test-runtime/vbuild-test-runtime.tgz"

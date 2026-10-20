@@ -1,0 +1,37 @@
+[package]
+name = "vbuild-cli"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = "0.4"
+cid = "0.11"
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+p256 = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }
+integrity-cid = { git = "https://github.com/eqtylab/integrity", rev = "748e18c3b454ada588679d69e4407904b114f9d0", default-features = false }
+integrity-lineage-models = { git = "https://github.com/eqtylab/integrity", rev = "748e18c3b454ada588679d69e4407904b114f9d0", default-features = false }
+integrity-signer = { git = "https://github.com/eqtylab/integrity", rev = "748e18c3b454ada588679d69e4407904b114f9d0", default-features = false, features = ["signer-p256", "signer-vcomp-notary"] }
+integrity-vc = { git = "https://github.com/eqtylab/integrity", rev = "748e18c3b454ada588679d69e4407904b114f9d0", default-features = false, features = ["signer-p256", "signer-vcomp-notary"] }
+integrity-intoto-attestation = { git = "https://github.com/eqtylab/integrity", rev = "748e18c3b454ada588679d69e4407904b114f9d0", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Same parser fix used by eqty-cli: upstream RangeMap can generate invalid
+# xsd:dateTimeStamp parsers nondeterministically during compilation.
+[patch.crates-io]
+btree-range-map = { git = "https://github.com/eqtylab/btree-range-map", rev = "5f3a7bb11aed15339a04953fa6f46b7488cc02dc" }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

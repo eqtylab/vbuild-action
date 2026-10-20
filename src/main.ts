@@ -1,11 +1,12 @@
+import * as crypto from 'crypto';
 import * as core from '@actions/core';
 import * as artifact from '@actions/artifact';
-import * as exec from '@actions/exec';
 import * as path from 'path';
 import * as fs from 'fs';
-import * as os from 'os';
 import {
-  createEqtyCliRunner,
+  actionTempDir,
+  createVbuildCliRunner,
+  exposeVbuildCli,
   findTerminalOutputCids,
   getGitHubContext,
   MANIFEST_FILE,
@@ -13,6 +14,7 @@ import {
   ParentLink,
   jobArtifactName,
   parseListInput,
+  readOutputSpec,
   VCOMP_NOTARY_URL,
   waitForNotaryReady,
 } from './common';
@@ -24,10 +26,8 @@ import {
 async function downloadParentManifests(
   parentJobs: string[],
   artifactName: string
-): Promise<Map<string, string>> {
-  const downloadRoot = fs.mkdtempSync(
-    path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'vbuild-parents-')
-  );
+): Promise<{ downloadRoot: string; manifests: Map<string, string> }> {
+  const downloadRoot = fs.mkdtempSync(path.join(actionTempDir(), 'vbuild-parents-'));
   const artifactClient = new artifact.DefaultArtifactClient();
   const manifests = new Map<string, string>();
 
@@ -66,7 +66,7 @@ async function downloadParentManifests(
     manifests.set(job, manifestPath);
   }
 
-  return manifests;
+  return { downloadRoot, manifests };
 }
 
 /**
@@ -85,9 +85,16 @@ function readParentLink(dir: string): ParentLink {
 
 async function run(): Promise<void> {
   try {
-    const appImagePath = path.resolve(__dirname, '..', '..', 'eqty-cli.AppImage');
-    const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eqty-cli-'));
-    const squashfsPath = path.join(extractDir, 'squashfs-root');
+    if (process.platform !== 'linux' || process.arch !== 'x64') {
+      throw new Error('vbuild-action currently requires Linux x86_64.');
+    }
+    const binaryPath = path.resolve(__dirname, '..', 'cli', 'vbuild-cli');
+    // The session holds the signing key. The post step removes it (and the
+    // other directories listed in tempDirs), even when this step fails.
+    const sessionPath = fs.mkdtempSync(path.join(actionTempDir(), 'vbuild-session-'));
+    core.saveState('sessionPath', sessionPath);
+    const tempDirs: string[] = [];
+    const saveTempDirs = () => core.saveState('tempDirs', JSON.stringify(tempDirs));
 
     const { repoOwner, repoName, repoRef, repoRev } = getGitHubContext();
 
@@ -111,65 +118,34 @@ async function run(): Promise<void> {
       );
     }
 
-    // Setup eqty-cli
-    core.info('Setting up eqty-cli...');
+    // Checked here so a bad combination fails before the build runs; the post
+    // step reads the same inputs again.
+    const outputSpec = readOutputSpec((name) => core.getInput(name));
+    if (outputSpec.image && core.getInput('embedded-output-blobs').trim()) {
+      throw new Error(
+        '`embedded-output-blobs` applies to an `output` path, not to `output-image`.'
+      );
+    }
 
-    // Make AppImage executable
-    fs.chmodSync(appImagePath, '755');
+    if (signer !== 'soft-key' && signer !== 'vcomp-notary') {
+      throw new Error(`Unsupported signer: ${signer}`);
+    }
+    const vbuildCli = createVbuildCliRunner(binaryPath, sessionPath, useSudo);
+    if (signer === 'vcomp-notary') await waitForNotaryReady();
+    const softKey = signer === 'soft-key' ? core.getInput('soft-key', { required: true }) : '';
+    if (softKey) core.setSecret(softKey);
+    await vbuildCli(
+      ['init', '--signer', signer, '--notary-url', VCOMP_NOTARY_URL],
+      softKey ? { VBUILD_SOFT_KEY: softKey } : {}
+    );
 
-    // Extract AppImage to temp directory
-    core.info(`Extracting AppImage to ${extractDir}...`);
-    await exec.exec(appImagePath, ['--appimage-extract'], {
-      cwd: extractDir,
-    });
-
-    const eqtyCli = createEqtyCliRunner(squashfsPath, useSudo);
-
-    // Include dot files and direcories when computing CID
-    await eqtyCli(['config', 'set', 'cid_ignore.include_hidden_files', 'true']);
-
-    // Ignore .git directory when computing CID
+    // Retain the action's existing CID ignore behavior.
     fs.writeFileSync(`${process.cwd()}/.cidignore`, '.git/\n.cidignore\n');
-
-    if (signer === 'vcomp-notary') {
-      await waitForNotaryReady();
-      core.info('Creating vcomp-notary DID...');
-      await eqtyCli([
-        'did',
-        'add',
-        'v-comp-notary',
-        '--url',
-        VCOMP_NOTARY_URL,
-        '--type',
-        'secp256r1',
-        signer,
-      ]);
-    }
-
-    if (signer === 'soft-key') {
-      const softKey = core.getInput('soft-key', { required: true });
-      core.info('Importing soft-key DID from provided private key...');
-      await eqtyCli([
-        'did',
-        'add',
-        'import',
-        '--type',
-        'secp256r1',
-        '--format',
-        'hex',
-        'soft-key',
-        softKey,
-      ]);
-    }
-
-    // Set active DID
-    core.info(`Setting active DID: ${signer}`);
-    await eqtyCli(['did', 'set-active', signer]);
 
     // Register build input
     core.info('Registering build input...');
-    const inputCid = await eqtyCli(['cid', 'compute', './']);
-    await eqtyCli(['integrity', 'add-data-statement', '--data-cid', inputCid]);
+    const inputCid = await vbuildCli(['cid', 'compute', './']);
+    await vbuildCli(['integrity', 'add-data-statement', '--data-cid', inputCid]);
     const inputMetadata = {
       name: 'GitHub Repo',
       assetType: 'Code',
@@ -180,7 +156,7 @@ async function run(): Promise<void> {
     };
     const inputMetadataFile = 'input-metadata.json';
     fs.writeFileSync(inputMetadataFile, JSON.stringify(inputMetadata));
-    await eqtyCli([
+    await vbuildCli([
       'integrity',
       'add-metadata-statement',
       '--subject',
@@ -195,9 +171,14 @@ async function run(): Promise<void> {
     const parentOutputCids: string[] = [];
     const parentLinks: ParentLink[] = [];
     if (parentJobs.length > 0) {
-      const downloaded = await downloadParentManifests(parentJobs, artifactName);
+      const { downloadRoot, manifests: downloaded } = await downloadParentManifests(
+        parentJobs,
+        artifactName
+      );
+      tempDirs.push(downloadRoot);
+      saveTempDirs();
       for (const [job, manifestPath] of downloaded) {
-        await eqtyCli(['manifest', 'import', '--file', manifestPath]);
+        await vbuildCli(['manifest', 'import', '--file', manifestPath]);
         const outputCids = findTerminalOutputCids(
           JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
         );
@@ -210,8 +191,24 @@ async function run(): Promise<void> {
       }
     }
 
+    // Snapshot the original evidence before exposing the append-only interface.
+    const baselineDir = fs.mkdtempSync(path.join(actionTempDir(), 'vbuild-baseline-'));
+    tempDirs.push(baselineDir);
+    saveTempDirs();
+    const baselinePath = path.join(baselineDir, MANIFEST_FILE);
+    await vbuildCli(['manifest', 'generate', '--file', baselinePath]);
+    core.saveState('baselinePath', baselinePath);
+    core.saveState(
+      'baselineDigest',
+      crypto.createHash('sha256').update(fs.readFileSync(baselinePath)).digest('hex')
+    );
+
     // Save state for post step
-    core.saveState('extractDir', extractDir);
+    core.saveState('binaryPath', binaryPath);
+    tempDirs.push(path.dirname(exposeVbuildCli(binaryPath, sessionPath, useSudo)));
+    saveTempDirs();
+    core.setOutput('input-cid', inputCid);
+    core.exportVariable('VBUILD_INPUT_CID', inputCid);
     core.saveState('inputCid', inputCid);
     core.saveState('signer', signer);
     core.saveState('parentOutputCids', JSON.stringify(parentOutputCids));
