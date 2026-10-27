@@ -16,6 +16,8 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-10-27
+
 ### Added
 
 - `output-image` registers a container image built in the job as the build output,
@@ -251,7 +253,8 @@ record's original timezone; they are not verified GitHub publication dates.
   then capture outputs and generate the manifest after the job's build steps.
   ([e153217](https://github.com/eqtylab/vbuild-action/commit/e153217))
 
-[Unreleased]: https://github.com/eqtylab/vbuild-action/compare/v0.15.0...main
+[Unreleased]: https://github.com/eqtylab/vbuild-action/compare/v0.16.0...main
+[0.16.0]: https://github.com/eqtylab/vbuild-action/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/eqtylab/vbuild-action/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/eqtylab/vbuild-action/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/eqtylab/vbuild-action/compare/v0.12.0...v0.13.0
