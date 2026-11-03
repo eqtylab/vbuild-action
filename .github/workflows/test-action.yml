@@ -566,3 +566,90 @@ jobs:
             node scripts/check-scan-manifest.mjs "manifests/test-tee-$result-tee-credentials/vbuild-manifest.json" \
               "$RUNNER_TEMP/verifier/node_modules/@eqtylab/integrity-js" "$result" tee
           done
+
+  # Signs and attests a throwaway image with the real notary key, so it needs a
+  # VBuild runner and a GHCR package this repository can write.
+  tee-cosign:
+    needs: build-runtime
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.tee_runner || 'vbuild-staging' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/vbuild-action-test:cosign-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      image: ${{ env.IMAGE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/test-runtime
+      - name: Install buildah and log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq buildah > /dev/null
+          mkdir -p ~/.docker
+          echo "$TOKEN" | buildah login ghcr.io -u "${{ github.actor }}" --password-stdin \
+            --authfile ~/.docker/config.json
+      - uses: ./
+        with:
+          output: cosign-output
+          signer: vcomp-notary
+          artifact-name: test-tee-cosign
+          cosign-image: ${{ env.IMAGE }}
+          cosign-attestations: |
+            https://eqtylab.io/vbuild-action/test/v1=cosign-output/report.json
+      - name: Build and push the image
+        run: |
+          mkdir -p cosign-output
+          echo '{"run":"${{ github.run_id }}"}' > cosign-output/report.json
+          ctr=$(sudo buildah --storage-driver=vfs from scratch)
+          sudo buildah --storage-driver=vfs copy "$ctr" cosign-output/report.json /report.json
+          sudo buildah --storage-driver=vfs commit "$ctr" cosign-test
+          sudo buildah --storage-driver=vfs push --authfile ~/.docker/config.json cosign-test "$IMAGE"
+
+  check-tee-cosign:
+    needs: tee-cosign
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ needs.tee-cosign.outputs.image }}
+      MANIFEST_TYPE: https://eqtylab.io/vbuild/manifest/v1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-tee-cosign-tee-cosign
+          path: manifest
+      - name: Install cosign
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cosign" \
+            https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-amd64
+          echo "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa  $RUNNER_TEMP/cosign" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/cosign" /usr/local/bin/cosign
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Verify with the key named in the manifest, and not with another
+        run: |
+          computation=$(jq -c '[.statements[] | select(.["@type"] == "ComputationRegistration")] | .[0]' \
+            manifest/vbuild-manifest.json)
+          node scripts/did-key-pem.mjs "$(jq -r .registeredBy <<< "$computation")" > container.pem
+          node scripts/did-key-pem.mjs "$(jq -r .executedOn <<< "$computation")" > system.pem
+
+          cosign verify --key container.pem "$IMAGE" > /dev/null
+          cosign verify-attestation --key container.pem --type "$MANIFEST_TYPE" "$IMAGE" \
+            | jq -s '.[0].payload | @base64d | fromjson | .predicate' > attested.json
+          jq -S . manifest/vbuild-manifest.json > expected.json
+          jq -S . attested.json | diff -q expected.json - && echo "attested manifest matches the artifact"
+          cosign verify-attestation --key container.pem --type https://eqtylab.io/vbuild-action/test/v1 \
+            "$IMAGE" > /dev/null
+
+          if cosign verify --key system.pem "$IMAGE" > /dev/null 2>&1; then
+            echo "::error::the image verified with the system key, not only the container key"
+            exit 1
+          fi

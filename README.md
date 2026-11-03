@@ -121,6 +121,9 @@ scanner results.
 | `slsa-provenance` | Create a SLSA provenance DSSE attestation (default: `false`)    | No       |
 | `sigstore`      | Sign/register a Sigstore bundle for the SLSA DSSE (default: `false`; requires `slsa-provenance: true`) | No       |
 | `embedded-output-blobs` | Optional comma/newline-separated list of output filenames to store and embed in the manifest | No       |
+| `cosign-image` | Registry image to sign and attest with cosign when the job ends (see [Cosign attestations](#cosign-attestations)). Needs `signer: vcomp-notary` | No |
+| `cosign-sign` | Sign `cosign-image` itself as well as attest to it (default: `true`); set `false` when the job didn't build the image | No |
+| `cosign-attestations` | More files to attest to `cosign-image`, one `<predicate type>=<file>` per line, read when the job ends | No |
 | `link-service-url` | Link service that signs short viewer links (default: the `VBUILD_LINK_SERVICE_URL` VBuild runners set; `off` always embeds the manifest in the link). Needs `id-token: write` | No       |
 
 Example:
@@ -166,6 +169,58 @@ job takes this job's output node as its input.
     signer: vcomp-notary
 - run: docker build -t app:ci .
 ```
+
+### Cosign attestations
+
+`cosign-image` has cosign sign the image and attach the job's manifest to it as
+an attestation, after the manifest is finished at the end of the job. cosign
+signs through the notary on the runner, with this job's key (the one that signed
+the manifest's computation). Nothing else needs a key or an OIDC token, and the image can be
+pushed by any later step of the job.
+
+```yaml
+permissions:
+  contents: read
+  packages: write
+steps:
+  - run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+    env: { TOKEN: "${{ secrets.GITHUB_TOKEN }}", ACTOR: "${{ github.actor }}" }
+  - uses: eqtylab/vbuild-action@vX
+    with:
+      output-image: app:ci
+      signer: vcomp-notary
+      cosign-image: ghcr.io/org/app:${{ github.sha }}
+  - run: docker build -t app:ci . && docker tag app:ci ghcr.io/org/app:${{ github.sha }} && docker push ghcr.io/org/app:${{ github.sha }}
+```
+
+- cosign reads registry credentials from `~/.docker/config.json` when the job
+  ends. Log in before this step, or set `logout: false` on `docker/login-action`:
+  its post step runs before this one and would log out. buildah and podman need
+  `--authfile ~/.docker/config.json`, without `sudo`.
+- A tag is looked up when the job ends, by each cosign call; give a digest where
+  you have one.
+- `cosign-attestations` attaches more files to the same image, for example scan
+  results, one `<predicate type>=<file>` per line. A file that doesn't exist when
+  the job ends is skipped with a warning.
+- The signatures are uploaded to the public Rekor transparency log, as with
+  `sigstore: true`.
+- If signing or attesting fails, the step fails after the manifest is uploaded.
+
+To verify, take the key from the manifest: it is the `registeredBy` DID of the
+job's `ComputationRegistration` statement, a P-256 `did:key`.
+[`scripts/did-key-pem.mjs`](scripts/did-key-pem.mjs) turns it into a PEM file
+for `cosign verify --key`:
+
+```bash
+did=$(jq -r '[.statements[] | select(."@type" == "ComputationRegistration")][0].registeredBy' vbuild-manifest.json)
+node scripts/did-key-pem.mjs "$did" > job.pem
+cosign verify --key job.pem ghcr.io/org/app@sha256:...
+cosign verify-attestation --key job.pem --type https://eqtylab.io/vbuild/manifest/v1 ghcr.io/org/app@sha256:...
+```
+
+Each job has its own key, so this shows that the job that wrote the manifest
+signed the image. It is only as trustworthy as the manifest: check the manifest
+itself (its proofs and TEE evidence) with the VBuild viewer or verifier.
 
 ### `signer` value options
 
@@ -298,6 +353,8 @@ permissions:
   contents: read
   id-token: write
 ```
+
+With `cosign-image` on GHCR, add `packages: write`.
 
 Setting `permissions` replaces the defaults, so keep `contents: read` (or whatever
 else the job needs): without it, `actions/checkout` fails on private repositories.

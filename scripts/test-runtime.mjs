@@ -32,13 +32,25 @@ try {
   );
   execFileSync(
     process.execPath,
-    ['--test', 'tests/runtime.test.mjs', 'tests/shared-manifest.test.mjs'],
+    [
+      require.resolve('@vercel/ncc/dist/ncc/cli.js'),
+      'build',
+      'src/cosign.ts',
+      '-o',
+      join(output, 'cosign'),
+    ],
+    { stdio: 'inherit' }
+  );
+  execFileSync(
+    process.execPath,
+    ['--test', 'tests/runtime.test.mjs', 'tests/shared-manifest.test.mjs', 'tests/cosign.test.mjs'],
     {
       stdio: 'inherit',
       env: {
         ...process.env,
         VBUILD_TEST_COMMON: join(output, 'common/index.js'),
         VBUILD_TEST_SHARED: join(output, 'shared/index.js'),
+        VBUILD_TEST_COSIGN: join(output, 'cosign/index.js'),
       },
     }
   );
