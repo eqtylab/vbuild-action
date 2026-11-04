@@ -18,6 +18,7 @@ import {
   VCOMP_NOTARY_URL,
   waitForNotaryReady,
 } from './common';
+import { readCosignSpec } from './cosign';
 
 /**
  * Download the manifest artifact published by each parent job in this run.
@@ -130,6 +131,8 @@ async function run(): Promise<void> {
     if (signer !== 'soft-key' && signer !== 'vcomp-notary') {
       throw new Error(`Unsupported signer: ${signer}`);
     }
+    // Checked now so a wrong input fails before the job's own steps run.
+    readCosignSpec((name) => core.getInput(name), signer);
     const vbuildCli = createVbuildCliRunner(binaryPath, sessionPath, useSudo);
     if (signer === 'vcomp-notary') await waitForNotaryReady();
     const softKey = signer === 'soft-key' ? core.getInput('soft-key', { required: true }) : '';

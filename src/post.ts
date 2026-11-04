@@ -25,6 +25,7 @@ import {
   removeTempDirs,
   waitForNotaryReady,
 } from './common';
+import { cosignAttest, installCosign, readCosignSpec } from './cosign';
 
 // Audience expected by the public-good Fulcio instance; also the default used
 // by sigstore-js's CIContextProvider.
@@ -326,6 +327,8 @@ async function run(): Promise<void> {
   // Removed when the step ends, after finalization has used them.
   const sessionPath = core.getState('sessionPath');
   const tempDirs: string[] = JSON.parse(core.getState('tempDirs') || '[]');
+  // A failed attestation fails the step without stopping the rest of it.
+  let cosignError = '';
   try {
     // Retrieve state from main step
     const binaryPath = core.getState('binaryPath');
@@ -393,6 +396,7 @@ async function run(): Promise<void> {
     // Register build output: the path, or a file identifying the image.
     let output: string;
     let defaultMetadata: Record<string, unknown>;
+    let builtImageId: string | undefined;
     if (outputSpec.image) {
       const image = outputSpec.image;
       const inspected = await exec.getExecOutput(
@@ -402,6 +406,7 @@ async function run(): Promise<void> {
       );
       const details = JSON.parse(inspected.stdout) as { Id?: string; RepoDigests?: unknown };
       const imageId = details.Id ?? '';
+      builtImageId = imageId;
       output = path.join(actionTempDir(), `vbuild-output-image-${process.pid}.json`);
       fs.writeFileSync(output, imageDescriptor(imageId));
       defaultMetadata = {
@@ -728,6 +733,22 @@ async function run(): Promise<void> {
     await artifactClient.uploadArtifact(jobArtifact, artifactFiles, '.');
     core.info('Manifest uploaded successfully.');
 
+    const cosignSpec = readCosignSpec((name) => core.getInput(name), signer);
+    if (cosignSpec) {
+      try {
+        const cosignDir = fs.mkdtempSync(path.join(actionTempDir(), 'vbuild-cosign-'));
+        tempDirs.push(cosignDir);
+        await cosignAttest(await installCosign(cosignDir), cosignSpec, manifestFile, {
+          imageId: builtImageId,
+        });
+      } catch (err) {
+        cosignError =
+          `cosign attestation of ${cosignSpec.image} failed: ${describeError(err)}. ` +
+          'If the registry refused it, check the login: cosign reads ~/.docker/config.json, and ' +
+          'a docker/login-action after this step logs out before this runs unless `logout: false`.';
+      }
+    }
+
     // Merge it into the run-wide artifact. This job's own artifact is already
     // uploaded, so a failure here only warns.
     core.info(`Merging manifest into shared artifact ${artifactName}...`);
@@ -879,6 +900,7 @@ async function run(): Promise<void> {
       core.setFailed('An unexpected error occurred');
     }
   } finally {
+    if (cosignError) core.setFailed(cosignError);
     let useSudo = false;
     try {
       useSudo = core.getBooleanInput('sudo');

@@ -44,6 +44,20 @@ inputs:
   embedded-output-blobs:
     description: 'Optional list of output filenames to embed in the manifest (comma/newline-separated)'
     required: false
+  cosign-image:
+    description: "Registry image to sign and attest when the job ends, by digest (repo@sha256:...) or tag; a tag is resolved then. cosign signs with this job's notary key and attaches the job's manifest as an attestation. Needs `signer: vcomp-notary`, a registry login for the image (cosign reads ~/.docker/config.json when the job ends: log in before this step, or set `logout: false` on docker/login-action) and `packages: write` for GHCR."
+    required: false
+  cosign-sign:
+    description: 'Whether to sign `cosign-image` itself as well as attest to it. Set false when the job did not build the image, for example a scan.'
+    required: false
+    default: 'true'
+  cosign-tlog-upload:
+    description: 'Whether to upload the cosign signatures and attestations to the public Rekor transparency log. Off by default, since an entry publishes the signed image digest and the job key. Verify with `--insecure-ignore-tlog=true` when off.'
+    required: false
+    default: 'false'
+  cosign-attestations:
+    description: 'More files to attest to `cosign-image`, one `<predicate type>=<file>` per line, read when the job ends. A missing file is skipped with a warning.'
+    required: false
 outputs:
   input-cid:
     description: 'CID of the repository captured in the main step; available to later steps'

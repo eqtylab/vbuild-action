@@ -16,6 +16,14 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ## [Unreleased]
 
+### Added
+
+- `cosign-image` signs a registry image with cosign and attests the job's manifest
+  to it when the job ends, through the notary's key, so no OIDC token or key
+  secret is needed. `cosign-attestations` attaches more files, such as scan
+  results, to the same image. Nothing goes to the public Rekor log unless
+  `cosign-tlog-upload: true`.
+
 ### Changed
 
 - The vbuild CLI moved to [eqtylab/vbuild](https://github.com/eqtylab/vbuild/tree/main/cli).
