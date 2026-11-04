@@ -288,7 +288,7 @@ export async function cosignAttest(
 ): Promise<void> {
   const target = await resolveImage(spec.image, options.imageId);
   core.info(
-    `Signing and attesting ${target}` +
+    `${spec.sign ? 'Signing and attesting' : 'Attesting'} ${target}` +
       (options.imageId ? `, the image this job built (${options.imageId})` : '')
   );
   const env: Record<string, string> = {};
