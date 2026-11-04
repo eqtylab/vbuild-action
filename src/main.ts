@@ -89,7 +89,7 @@ async function run(): Promise<void> {
     if (process.platform !== 'linux' || process.arch !== 'x64') {
       throw new Error('vbuild-action currently requires Linux x86_64.');
     }
-    const binaryPath = path.resolve(__dirname, '..', 'cli', 'vbuild-cli');
+    const binaryPath = path.resolve(__dirname, '..', 'cli', 'vbuild');
     // The session holds the signing key. The post step removes it (and the
     // other directories listed in tempDirs), even when this step fails.
     const sessionPath = fs.mkdtempSync(path.join(actionTempDir(), 'vbuild-session-'));
