@@ -241,8 +241,8 @@ async function fetchManifest(
  * Resolve an image reference to `name@digest` once, so every cosign call
  * signs the same manifest. With expectedImageId (the image ID vbuild recorded
  * for output-image), the registry image must be that image: its config
- * digest, a platform manifest's config digest in an index, or the index
- * digest itself (Docker's containerd image store uses that as the image ID).
+ * digest, a platform manifest's digest or config digest in an index, or the
+ * index digest itself (Docker's containerd image store uses that as the image ID).
  */
 export async function resolveImage(
   image: string,
@@ -259,7 +259,10 @@ export async function resolveImage(
   if (expectedImageId) {
     let matches = top.config === expectedImageId || top.digest === expectedImageId;
     for (const child of matches ? [] : top.children) {
-      if ((await fetchManifest(ref, child, auth, fetchFn)).config === expectedImageId) {
+      if (
+        child === expectedImageId ||
+        (await fetchManifest(ref, child, auth, fetchFn)).config === expectedImageId
+      ) {
         matches = true;
         break;
       }
@@ -284,7 +287,7 @@ export async function cosignAttest(
   cosign: string,
   spec: CosignSpec,
   manifestFile: string,
-  options: { notaryUrl?: string; tlogUpload?: boolean; imageId?: string } = {}
+  options: { tlogUpload?: boolean; imageId?: string } = {}
 ): Promise<void> {
   const target = await resolveImage(spec.image, options.imageId);
   core.info(
@@ -295,7 +298,7 @@ export async function cosignAttest(
   for (const [name, value] of Object.entries(process.env)) {
     if (value !== undefined) env[name] = value;
   }
-  env.VAULT_ADDR = `${options.notaryUrl ?? VCOMP_NOTARY_URL}/vault`;
+  env.VAULT_ADDR = `${VCOMP_NOTARY_URL}/vault`;
   // The notary doesn't check it, but cosign won't run without one.
   env.VAULT_TOKEN = 'unused';
   const tlogArgs =
