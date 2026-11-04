@@ -641,15 +641,15 @@ jobs:
           node scripts/did-key-pem.mjs "$(jq -r .registeredBy <<< "$computation")" > container.pem
           node scripts/did-key-pem.mjs "$(jq -r .executedOn <<< "$computation")" > system.pem
 
-          cosign verify --key container.pem "$IMAGE" > /dev/null
-          cosign verify-attestation --key container.pem --type "$MANIFEST_TYPE" "$IMAGE" \
+          cosign verify --insecure-ignore-tlog=true --key container.pem "$IMAGE" > /dev/null
+          cosign verify-attestation --insecure-ignore-tlog=true --key container.pem --type "$MANIFEST_TYPE" "$IMAGE" \
             | jq -s '.[0].payload | @base64d | fromjson | .predicate' > attested.json
           jq -S . manifest/vbuild-manifest.json > expected.json
           jq -S . attested.json | diff -q expected.json - && echo "attested manifest matches the artifact"
-          cosign verify-attestation --key container.pem --type https://eqtylab.io/vbuild-action/test/v1 \
+          cosign verify-attestation --insecure-ignore-tlog=true --key container.pem --type https://eqtylab.io/vbuild-action/test/v1 \
             "$IMAGE" > /dev/null
 
-          if cosign verify --key system.pem "$IMAGE" > /dev/null 2>&1; then
+          if cosign verify --insecure-ignore-tlog=true --key system.pem "$IMAGE" > /dev/null 2>&1; then
             echo "::error::the image verified with the system key, not only the container key"
             exit 1
           fi

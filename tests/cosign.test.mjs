@@ -14,6 +14,7 @@ import { join } from 'node:path';
 // The defaults action.yaml gives these inputs.
 const defaults = {
   'cosign-sign': 'true',
+  'cosign-tlog-upload': 'false',
 };
 const inputs = (values) => (name) => values[name] ?? defaults[name] ?? '';
 
@@ -26,6 +27,7 @@ test('cosign-image signs and attests the manifest by default', () => {
     image: 'ghcr.io/o/a:1',
     sign: true,
     attestations: [],
+    tlogUpload: false,
   });
 });
 
@@ -48,6 +50,13 @@ test('cosign-sign accepts only true or false', () => {
     readCosignSpec(inputs({ 'cosign-image': 'i', 'cosign-sign': sign }), 'vcomp-notary');
   assert.equal(spec('False').sign, false);
   assert.throws(() => spec('no'), /true or false/);
+});
+
+test('cosign-tlog-upload accepts only true or false', () => {
+  const spec = (tlog) =>
+    readCosignSpec(inputs({ 'cosign-image': 'i', 'cosign-tlog-upload': tlog }), 'vcomp-notary');
+  assert.equal(spec('TRUE').tlogUpload, true);
+  assert.throws(() => spec('yes'), /true or false/);
 });
 
 test('attestation lines split at the first =, so the file may contain one', () => {

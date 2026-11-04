@@ -51,6 +51,10 @@ inputs:
     description: 'Whether to sign `cosign-image` itself as well as attest to it. Set false when the job did not build the image, for example a scan.'
     required: false
     default: 'true'
+  cosign-tlog-upload:
+    description: 'Whether to upload the cosign signatures and attestations to the public Rekor transparency log. Off by default, since an entry publishes the signed image digest and the job key. Verify with `--insecure-ignore-tlog=true` when off.'
+    required: false
+    default: 'false'
   cosign-attestations:
     description: 'More files to attest to `cosign-image`, one `<predicate type>=<file>` per line, read when the job ends. A missing file is skipped with a warning.'
     required: false

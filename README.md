@@ -208,8 +208,9 @@ steps:
 - `cosign-attestations` attaches more files to the same image, for example scan
   results, one `<predicate type>=<file>` per line. A file that doesn't exist when
   the job ends is skipped with a warning.
-- The signatures are uploaded to the public Rekor transparency log, as with
-  `sigstore: true`.
+- Nothing goes to the public Rekor transparency log unless
+  `cosign-tlog-upload: true`, which would publish each signed image digest and job key.
+  Verify with `--insecure-ignore-tlog=true`, as below.
 - If signing or attesting fails, the step fails after the manifest is uploaded.
 
 To verify, take the key from the manifest: it is the `registeredBy` DID of the
@@ -220,8 +221,8 @@ for `cosign verify --key`:
 ```bash
 did=$(jq -r '[.statements[] | select(."@type" == "ComputationRegistration")][0].registeredBy' vbuild-manifest.json)
 node scripts/did-key-pem.mjs "$did" > job.pem
-cosign verify --key job.pem ghcr.io/org/app@sha256:...
-cosign verify-attestation --key job.pem --type https://eqtylab.io/vbuild/manifest/v1 ghcr.io/org/app@sha256:...
+cosign verify --insecure-ignore-tlog=true --key job.pem ghcr.io/org/app@sha256:...
+cosign verify-attestation --insecure-ignore-tlog=true --key job.pem --type https://eqtylab.io/vbuild/manifest/v1 ghcr.io/org/app@sha256:...
 ```
 
 Each job has its own key, so this shows that the job that wrote the manifest

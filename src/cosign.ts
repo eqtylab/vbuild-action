@@ -29,6 +29,7 @@ export interface CosignSpec {
   image: string;
   sign: boolean;
   attestations: Attestation[];
+  tlogUpload: boolean;
 }
 
 /** Parse `cosign-attestations`: one `<predicate type>=<file>` per line. */
@@ -70,7 +71,11 @@ export function readCosignSpec(
   if (sign !== 'true' && sign !== 'false') {
     throw new Error('`cosign-sign` must be true or false.');
   }
-  return { image, sign: sign === 'true', attestations };
+  const tlog = getInput('cosign-tlog-upload').trim().toLowerCase();
+  if (tlog !== 'true' && tlog !== 'false') {
+    throw new Error('`cosign-tlog-upload` must be true or false.');
+  }
+  return { image, sign: sign === 'true', attestations, tlogUpload: tlog === 'true' };
 }
 
 /** Download the pinned cosign release into dir and check it against its published checksum. */
@@ -287,7 +292,7 @@ export async function cosignAttest(
   cosign: string,
   spec: CosignSpec,
   manifestFile: string,
-  options: { tlogUpload?: boolean; imageId?: string } = {}
+  options: { imageId?: string } = {}
 ): Promise<void> {
   const target = await resolveImage(spec.image, options.imageId);
   core.info(
@@ -301,8 +306,7 @@ export async function cosignAttest(
   env.VAULT_ADDR = `${VCOMP_NOTARY_URL}/vault`;
   // The notary doesn't check it, but cosign won't run without one.
   env.VAULT_TOKEN = 'unused';
-  const tlogArgs =
-    options.tlogUpload === false ? ['--tlog-upload=false', '--use-signing-config=false'] : [];
+  const tlogArgs = spec.tlogUpload ? [] : ['--tlog-upload=false', '--use-signing-config=false'];
   const run = (args: string[]) =>
     exec.exec(cosign, [...args, '--key', NOTARY_KEY, '--yes', ...tlogArgs, target], { env });
 

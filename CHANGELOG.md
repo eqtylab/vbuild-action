@@ -21,7 +21,8 @@ record's original timezone; they are not verified GitHub publication dates.
 - `cosign-image` signs a registry image with cosign and attests the job's manifest
   to it when the job ends, through the notary's key, so no OIDC token or key
   secret is needed. `cosign-attestations` attaches more files, such as scan
-  results, to the same image.
+  results, to the same image. Nothing goes to the public Rekor log unless
+  `cosign-tlog-upload: true`.
 
 ## [0.16.0] - 2026-10-27
 
