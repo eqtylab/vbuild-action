@@ -3,9 +3,10 @@
   "version": "1.0.0",
   "description": "GitHub Action for verifiable build manifests",
   "main": "dist/index.js",
+  "vbuildCli": "ghcr.io/eqtylab/vbuild-cli:sha-1d5383318a19258988cbf2323830554b44951e22@sha256:54371d81831f80a5a8dd3e8a83bc4f210ba0d18d0f42d3fd5509086eced64b55",
   "scripts": {
     "build": "npm run build:cli && npm run build:action",
-    "build:cli": "node scripts/build-cli.mjs",
+    "build:cli": "node scripts/fetch-cli.mjs",
     "build:action": "ncc build src/main.ts -o dist/main && ncc build src/post.ts -o dist/post",
     "typecheck": "tsc --noEmit -p .",
     "test:runtime": "node scripts/test-runtime.mjs",

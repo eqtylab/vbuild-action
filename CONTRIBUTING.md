@@ -3,7 +3,8 @@
 ## Development
 
 The action is TypeScript in `src/`, bundled with [ncc](https://github.com/vercel/ncc)
-into `dist/`, and a focused Rust CLI in `cli/`, bundled into `dist/cli/`.
+into `dist/`, plus the vbuild CLI from [eqtylab/vbuild](https://github.com/eqtylab/vbuild/tree/main/cli),
+copied into `dist/cli/`.
 **`dist/` is not committed on source branches**: CI builds it for release
 tags and for `build/<branch>` refs (see [Builds](#builds)), so diffs only show source.
 
@@ -15,32 +16,20 @@ npm run build                      # dist/main, dist/post, and dist/cli
 npm run typecheck
 npm run format:check
 npm run test:runtime
-cd cli
-cargo test --locked
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
 ```
 
-Install Rust with rustup; `cli/rust-toolchain.toml` pins the toolchain and
-components. Building the action runtime requires Linux x86_64, a C toolchain,
-OpenSSL development libraries, `pkg-config`, `readelf`, and `ldd`. CI's Ubuntu
-runners provide these prerequisites. `npm run build:action` builds only the JS
-bundles; `npm run build:cli` builds and packages the CLI. Commit `cli/Cargo.lock`
-when dependencies change, but never commit `cli/target/` or generated `dist/` on
-source branches. The old checked-in `eqty-cli.AppImage` is no longer used.
+`npm run build:action` builds only the JS bundles. `npm run build:cli` copies
+the CLI bundle pinned by `vbuildCli` in `package.json` out of its image, so it
+needs Docker and `docker login ghcr.io` (CI logs in with its `GITHUB_TOKEN`,
+which needs `packages: read`). Never commit generated `dist/` on source branches.
 
-The CLI depends directly on feature-selected Integrity crates, not `eqty-cli`
-or `integrity-core-rs`. It includes only P-256 and VComp-notary signers, local
-CID/statement storage, manifest operations, and in-toto signing used by the
-action, plus the generic evidence attachment interface. Do not enable `all`
-features or copy unrelated eqty-cli modules when extending it.
+To use a CLI change, pin `vbuildCli` to the image vbuild published for it:
+`sha-<commit>` for a vbuild branch, `<version>` for a release, always with its
+digest (`ghcr.io/eqtylab/vbuild-cli:<tag>@sha256:...`). The CLI and its tests
+live in vbuild's [cli/](https://github.com/eqtylab/vbuild/tree/main/cli).
 
 ### Tests
 
-- `cargo test --locked` exercises actual CLI subprocesses: hashing and
-  `.cidignore`, manifest contents, statement IDs, bare and attached VC proofs,
-  SLSA signatures, parent imports/merges, session isolation, and the notary HTTP
-  protocol with a real P-256 signer. The mock notary does not test TEE hardware.
 - [Test Action](.github/workflows/test-action.yml) runs the action from the checkout
   (`uses: ./`) in several configurations, including chained jobs.
 

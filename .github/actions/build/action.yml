@@ -15,26 +15,11 @@ runs:
       shell: bash
       run: npm ci
 
-    - name: Install the pinned Rust toolchain
+    - name: Log in to GHCR for the pinned vbuild CLI
       shell: bash
-      working-directory: cli
-      run: rustup show active-toolchain
-
-    - name: Keep Rust build outputs outside the recorded repository
-      shell: bash
-      run: echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../vbuild-cli-target" >> "$GITHUB_ENV"
-
-    - uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: cli -> ../../vbuild-cli-target
-
-    - name: Test the CLI
-      shell: bash
-      working-directory: cli
-      run: |
-        cargo fmt --check
-        cargo clippy --locked --all-targets -- -D warnings
-        cargo test --locked
+      env:
+        TOKEN: ${{ github.token }}
+      run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
     - name: Test the action runtime interface
       shell: bash

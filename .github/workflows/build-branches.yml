@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  packages: read
 
 concurrency:
   # Same key for a branch's pushes and its deletion (push refs are refs/heads/x,

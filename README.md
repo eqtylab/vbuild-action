@@ -39,10 +39,9 @@ source branches don't. To try an unreleased branch, use its CI-built copy:
 `build/<branch>` is rebuilt on every push to `<branch>`, so pin a release tag for anything
 you depend on.
 
-The action bundles a focused Rust `vbuild-cli` and its Linux x86_64 runtime in
-`dist/cli/`. Rust source and its lockfile live in `cli/`; binaries and runtime
-libraries are generated only for local testing, `build/<branch>` refs, and
-release tags. Source PRs do not update a checked-in CLI binary.
+The action bundles the vbuild CLI and its Linux x86_64 runtime in `dist/cli/`.
+The CLI's source is in [eqtylab/vbuild](https://github.com/eqtylab/vbuild/tree/main/cli);
+the action pins a published build of it by digest (`vbuildCli` in `package.json`).
 
 ## Adding evidence from later steps
 
