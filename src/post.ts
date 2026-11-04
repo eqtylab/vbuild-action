@@ -396,6 +396,7 @@ async function run(): Promise<void> {
     // Register build output: the path, or a file identifying the image.
     let output: string;
     let defaultMetadata: Record<string, unknown>;
+    let builtImageId: string | undefined;
     if (outputSpec.image) {
       const image = outputSpec.image;
       const inspected = await exec.getExecOutput(
@@ -405,6 +406,7 @@ async function run(): Promise<void> {
       );
       const details = JSON.parse(inspected.stdout) as { Id?: string; RepoDigests?: unknown };
       const imageId = details.Id ?? '';
+      builtImageId = imageId;
       output = path.join(actionTempDir(), `vbuild-output-image-${process.pid}.json`);
       fs.writeFileSync(output, imageDescriptor(imageId));
       defaultMetadata = {
@@ -736,7 +738,9 @@ async function run(): Promise<void> {
       try {
         const cosignDir = fs.mkdtempSync(path.join(actionTempDir(), 'vbuild-cosign-'));
         tempDirs.push(cosignDir);
-        await cosignAttest(await installCosign(cosignDir), cosignSpec, manifestFile);
+        await cosignAttest(await installCosign(cosignDir), cosignSpec, manifestFile, {
+          imageId: builtImageId,
+        });
       } catch (err) {
         cosignError =
           `cosign attestation of ${cosignSpec.image} failed: ${describeError(err)}. ` +

@@ -197,8 +197,11 @@ steps:
   ends. Log in before this step, or set `logout: false` on `docker/login-action`:
   its post step runs before this one and would log out. buildah and podman need
   `--authfile ~/.docker/config.json`, without `sudo`.
-- A tag is looked up when the job ends, by each cosign call; give a digest where
-  you have one.
+- A tag is resolved to a digest once when the job ends, and everything is
+  signed by that digest. With `output-image`, the registry image must be the
+  image the job built: its config digest (or, for an index, a platform
+  manifest's config digest or the index digest) must equal the recorded image
+  ID, or nothing is signed and the step fails.
 - `cosign-attestations` attaches more files to the same image, for example scan
   results, one `<predicate type>=<file>` per line. A file that doesn't exist when
   the job ends is skipped with a warning.
