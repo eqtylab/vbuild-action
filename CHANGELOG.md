@@ -16,6 +16,12 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ## [Unreleased]
 
+### Changed
+
+- The vbuild CLI moved to [eqtylab/vbuild](https://github.com/eqtylab/vbuild/tree/main/cli).
+  The action bundles a published build of it, pinned by digest, instead of building
+  `cli/`. The `vbuild-cli` wrapper on `PATH` and its commands are unchanged.
+
 ## [0.16.0] - 2026-10-27
 
 ### Added
