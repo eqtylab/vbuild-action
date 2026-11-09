@@ -16,6 +16,14 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ## [Unreleased]
 
+### Changed
+
+- `cosign-image` now signs keyless by default: a Sigstore certificate for the
+  job's GitHub identity, uploaded to Rekor, so the signature names the
+  repository and workflow. The job needs `permissions: id-token: write`.
+  Set `cosign-signer: notary` for the previous behavior (the job's notary key,
+  no Rekor upload unless `cosign-tlog-upload: true`).
+
 ## [0.17.0] - 2026-11-04
 
 ### Added

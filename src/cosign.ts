@@ -25,8 +25,16 @@ export interface Attestation {
   path: string;
 }
 
+/**
+ * keyless: a Sigstore (Fulcio) certificate for the job's GitHub OIDC identity,
+ * which names the repository and workflow. notary: this job's notary key,
+ * which names the runner the job ran on.
+ */
+export type CosignSigner = 'keyless' | 'notary';
+
 export interface CosignSpec {
   image: string;
+  signer: CosignSigner;
   sign: boolean;
   attestations: Attestation[];
   tlogUpload: boolean;
@@ -64,18 +72,37 @@ export function readCosignSpec(
     }
     return undefined;
   }
-  if (signer !== 'vcomp-notary') {
-    throw new Error('`cosign-image` needs `signer: vcomp-notary`, which holds the signing key.');
+  const cosignSigner = getInput('cosign-signer').trim().toLowerCase() || 'keyless';
+  if (cosignSigner !== 'keyless' && cosignSigner !== 'notary') {
+    throw new Error('`cosign-signer` must be keyless or notary.');
+  }
+  if (cosignSigner === 'notary' && signer !== 'vcomp-notary') {
+    throw new Error(
+      '`cosign-signer: notary` needs `signer: vcomp-notary`, which holds the signing key.'
+    );
   }
   const sign = getInput('cosign-sign').trim().toLowerCase();
   if (sign !== 'true' && sign !== 'false') {
     throw new Error('`cosign-sign` must be true or false.');
   }
+  // A keyless certificate expires minutes after it is issued, so a verifier
+  // needs the Rekor entry to know the signature was made while it was valid.
   const tlog = getInput('cosign-tlog-upload').trim().toLowerCase();
-  if (tlog !== 'true' && tlog !== 'false') {
+  if (tlog !== '' && tlog !== 'true' && tlog !== 'false') {
     throw new Error('`cosign-tlog-upload` must be true or false.');
   }
-  return { image, sign: sign === 'true', attestations, tlogUpload: tlog === 'true' };
+  if (cosignSigner === 'keyless' && tlog === 'false') {
+    throw new Error(
+      '`cosign-signer: keyless` always uploads to Rekor; use `cosign-signer: notary` to sign without it.'
+    );
+  }
+  return {
+    image,
+    signer: cosignSigner,
+    sign: sign === 'true',
+    attestations,
+    tlogUpload: cosignSigner === 'keyless' || tlog === 'true',
+  };
 }
 
 /** Download the pinned cosign release into dir and check it against its published checksum. */
@@ -284,7 +311,9 @@ export async function resolveImage(
 
 /**
  * Sign the image (unless spec.sign is false) and attest the manifest and the
- * other predicates to it with the notary's key. Registry credentials come
+ * other predicates to it, keyless or with the notary's key. For keyless,
+ * idToken gives a fresh GitHub OIDC token for each cosign call; it reaches
+ * cosign through the environment, never the logged command line. Registry credentials come
  * from the job's docker config, as for any cosign run. A missing predicate
  * file is skipped with a warning: a scan that failed may not have written one.
  */
@@ -292,23 +321,32 @@ export async function cosignAttest(
   cosign: string,
   spec: CosignSpec,
   manifestFile: string,
-  options: { imageId?: string } = {}
+  options: { imageId?: string; idToken?: () => Promise<string> } = {}
 ): Promise<void> {
+  if (spec.signer === 'keyless' && !options.idToken) {
+    throw new Error('Keyless cosign signing needs a GitHub OIDC token.');
+  }
   const target = await resolveImage(spec.image, options.imageId);
   core.info(
-    `${spec.sign ? 'Signing and attesting' : 'Attesting'} ${target}` +
+    `${spec.sign ? 'Signing and attesting' : 'Attesting'} ${target} (${spec.signer})` +
       (options.imageId ? `, the image this job built (${options.imageId})` : '')
   );
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
     if (value !== undefined) env[name] = value;
   }
-  env.VAULT_ADDR = `${VCOMP_NOTARY_URL}/vault`;
-  // The notary doesn't check it, but cosign won't run without one.
-  env.VAULT_TOKEN = 'unused';
+  const keyArgs: string[] = [];
+  if (spec.signer === 'notary') {
+    env.VAULT_ADDR = `${VCOMP_NOTARY_URL}/vault`;
+    // The notary doesn't check it, but cosign won't run without one.
+    env.VAULT_TOKEN = 'unused';
+    keyArgs.push('--key', NOTARY_KEY);
+  }
   const tlogArgs = spec.tlogUpload ? [] : ['--tlog-upload=false', '--use-signing-config=false'];
-  const run = (args: string[]) =>
-    exec.exec(cosign, [...args, '--key', NOTARY_KEY, '--yes', ...tlogArgs, target], { env });
+  const run = async (args: string[]) => {
+    if (options.idToken) env.SIGSTORE_ID_TOKEN = await options.idToken();
+    await exec.exec(cosign, [...args, ...keyArgs, '--yes', ...tlogArgs, target], { env });
+  };
 
   if (spec.sign) {
     core.info('Signing the image with cosign...');
