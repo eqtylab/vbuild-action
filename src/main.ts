@@ -210,6 +210,7 @@ async function run(): Promise<void> {
     saveTempDirs();
     core.setOutput('input-cid', inputCid);
     core.exportVariable('VBUILD_INPUT_CID', inputCid);
+    core.setOutput('parent-output-cids', parentOutputCids.join(','));
     core.saveState('inputCid', inputCid);
     core.saveState('signer', signer);
     core.saveState('parentOutputCids', JSON.stringify(parentOutputCids));

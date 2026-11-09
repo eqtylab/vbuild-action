@@ -82,8 +82,9 @@ verifies and registers an independently issued VC.
 Credential contexts must be supported by the Integrity verifier's bundled
 contexts; arbitrary external context documents are not fetched for attachment.
 
-The main step exposes `steps.vbuild.outputs.input-cid` and
-`steps.vbuild.outputs.vbuild-cli`. `VBUILD_INPUT_CID` and `VBUILD_SESSION` are also
+The main step exposes `steps.vbuild.outputs.input-cid`,
+`steps.vbuild.outputs.parent-output-cids` (comma-separated, empty without
+`parent-jobs`) and `steps.vbuild.outputs.vbuild-cli`. `VBUILD_INPUT_CID` and `VBUILD_SESSION` are also
 available to later steps. Use the explicit wrapper output if a job initializes
 more than one VBuild session, since `PATH` and environment variables refer to the
 most recently initialized session. The wrapper honors the action's `sudo` input. It exposes only `input add`,

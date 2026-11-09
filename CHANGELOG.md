@@ -16,6 +16,13 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ## [Unreleased]
 
+### Added
+
+- `parent-output-cids` output: the comma-separated CIDs of the parent jobs'
+  outputs that this job's computation takes as inputs. A chained step can
+  recognize an artifact a parent already registered instead of describing it
+  again.
+
 ### Changed
 
 - `cosign-image` now signs keyless by default: a Sigstore certificate for the

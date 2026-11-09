@@ -64,6 +64,8 @@ inputs:
 outputs:
   input-cid:
     description: 'CID of the repository captured in the main step; available to later steps'
+  parent-output-cids:
+    description: "Comma-separated CIDs of the parent jobs' outputs, which become inputs to this job's computation; empty without parent-jobs"
   vbuild-cli:
     description: 'Path to the session-bound vbuild-cli wrapper for later steps'
   manifest-cid:
