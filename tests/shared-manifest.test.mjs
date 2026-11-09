@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import test from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { publishSharedManifest, containsManifest } = require(process.env.VBUILD_TEST_SHARED);
+const { publishSharedManifest, containsManifest, newestArtifact } = require(
+  process.env.VBUILD_TEST_SHARED
+);
 const family = 'test-build';
 const manifest = (id) => ({
   version: '3',
@@ -35,11 +37,12 @@ class Artifacts {
     // Another family's mutable shared artifact that shares this family's prefix.
     if (race === 'other-family-gone') this.vanishing = this.add(`${family}-scan`, manifest('scan'));
   }
-  add(name, value, scope) {
+  add(name, value, scope, createdAt) {
     const id = this.next++;
     this.entries.set(id, {
       id,
       name,
+      createdAt,
       files: {
         'vbuild-manifest.json': JSON.stringify(value),
         'vbuild-outputs.json': JSON.stringify({ artifactName: scope }),
@@ -48,7 +51,13 @@ class Artifacts {
     return id;
   }
   async listArtifacts() {
-    return { artifacts: [...this.entries.values()].map(({ id, name }) => ({ id, name })) };
+    return {
+      artifacts: [...this.entries.values()].map(({ id, name, createdAt }) => ({
+        id,
+        name,
+        createdAt,
+      })),
+    };
   }
   async downloadArtifact(id, { path }) {
     // The other family replaces its shared artifact while we download it.
@@ -162,4 +171,40 @@ test('publication containment checks record values, contexts, blobs, and anchors
     assert.equal(containsManifest(changed, required), false);
   }
   assert.equal(containsManifest({ ...required, anchors: [] }, required), false);
+});
+
+test('a rerun job replaces its failed attempt in the shared manifest and as a parent', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vbuild-shared-test-'));
+  try {
+    const own = join(root, 'own.json');
+    writeFileSync(own, JSON.stringify(manifest('own')));
+    const client = new Artifacts();
+    const first = union(manifest('ancestor'), manifest('first-attempt'));
+    const rerun = union(manifest('ancestor'), manifest('rerun'));
+    // The rerun's artifact has the lower ID: IDs don't follow upload order.
+    const rerunId = client.add(`${family}-build`, rerun, family, new Date('2026-01-01T00:10:00Z'));
+    client.add(`${family}-build`, first, family, new Date('2026-01-01T00:00:00Z'));
+    // The failed attempt already published its records to the shared manifest.
+    client.add(family, first);
+
+    assert.equal((await newestArtifact(client, `${family}-build`)).id, rerunId);
+
+    const published = await publishSharedManifest(
+      client,
+      family,
+      own,
+      { artifactName: family },
+      undefined,
+      cli,
+      async () => {}
+    );
+    assert.ok(published);
+    const value = JSON.parse(readFileSync(published, 'utf8'));
+    for (const id of ['own', 'rerun', 'ancestor'])
+      assert.ok(containsManifest(value, manifest(id)), `${id} was lost`);
+    for (const section of ['statements', 'contexts', 'blobs'])
+      assert.equal(value[section]['first-attempt'], undefined, `first attempt kept in ${section}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
