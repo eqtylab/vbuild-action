@@ -16,6 +16,8 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-11-10
+
 ### Added
 
 - `parent-output-cids` output: the comma-separated CIDs of the parent jobs'
@@ -292,7 +294,8 @@ record's original timezone; they are not verified GitHub publication dates.
   then capture outputs and generate the manifest after the job's build steps.
   ([e153217](https://github.com/eqtylab/vbuild-action/commit/e153217))
 
-[Unreleased]: https://github.com/eqtylab/vbuild-action/compare/v0.17.0...main
+[Unreleased]: https://github.com/eqtylab/vbuild-action/compare/v0.18.0...main
+[0.18.0]: https://github.com/eqtylab/vbuild-action/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/eqtylab/vbuild-action/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/eqtylab/vbuild-action/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/eqtylab/vbuild-action/compare/v0.14.0...v0.15.0
