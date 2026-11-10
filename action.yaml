@@ -45,22 +45,27 @@ inputs:
     description: 'Optional list of output filenames to embed in the manifest (comma/newline-separated)'
     required: false
   cosign-image:
-    description: "Registry image to sign and attest when the job ends, by digest (repo@sha256:...) or tag; a tag is resolved then. cosign signs with this job's notary key and attaches the job's manifest as an attestation. Needs `signer: vcomp-notary`, a registry login for the image (cosign reads ~/.docker/config.json when the job ends: log in before this step, or set `logout: false` on docker/login-action) and `packages: write` for GHCR."
+    description: "Registry image to sign and attest when the job ends, by digest (repo@sha256:...) or tag; a tag is resolved then. cosign signs it as `cosign-signer` says and attaches the job's manifest as an attestation. Needs a registry login for the image (cosign reads ~/.docker/config.json when the job ends: log in before this step, or set `logout: false` on docker/login-action) and `packages: write` for GHCR."
     required: false
   cosign-sign:
     description: 'Whether to sign `cosign-image` itself as well as attest to it. Set false when the job did not build the image, for example a scan.'
     required: false
     default: 'true'
-  cosign-tlog-upload:
-    description: 'Whether to upload the cosign signatures and attestations to the public Rekor transparency log. Off by default, since an entry publishes the signed image digest and the job key. Verify with `--insecure-ignore-tlog=true` when off.'
+  cosign-signer:
+    description: "How cosign signs `cosign-image`. keyless: a Sigstore certificate for the job's GitHub OIDC identity (repository and workflow), uploaded to the public Rekor log; needs `permissions: id-token: write`. notary: this job's notary key (the runner the job ran on); needs `signer: vcomp-notary`."
     required: false
-    default: 'false'
+    default: 'keyless'
+  cosign-tlog-upload:
+    description: 'With `cosign-signer: notary`, whether to also upload the signatures and attestations to the public Rekor transparency log (default false: an entry publishes the signed image digest and the job key; verify with `--insecure-ignore-tlog=true`). Keyless always uploads, and refuses false.'
+    required: false
   cosign-attestations:
     description: 'More files to attest to `cosign-image`, one `<predicate type>=<file>` per line, read when the job ends. A missing file is skipped with a warning.'
     required: false
 outputs:
   input-cid:
     description: 'CID of the repository captured in the main step; available to later steps'
+  parent-output-cids:
+    description: "Comma-separated CIDs of the parent jobs' outputs, which become inputs to this job's computation; empty without parent-jobs"
   vbuild-cli:
     description: 'Path to the session-bound vbuild-cli wrapper for later steps'
   manifest-cid:

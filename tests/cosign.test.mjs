@@ -14,7 +14,7 @@ import { join } from 'node:path';
 // The defaults action.yaml gives these inputs.
 const defaults = {
   'cosign-sign': 'true',
-  'cosign-tlog-upload': 'false',
+  'cosign-signer': 'keyless',
 };
 const inputs = (values) => (name) => values[name] ?? defaults[name] ?? '';
 
@@ -22,19 +22,43 @@ test('cosign is off without cosign-image', () => {
   assert.equal(readCosignSpec(inputs({}), 'soft-key'), undefined);
 });
 
-test('cosign-image signs and attests the manifest by default', () => {
-  assert.deepEqual(readCosignSpec(inputs({ 'cosign-image': ' ghcr.io/o/a:1 ' }), 'vcomp-notary'), {
+test('cosign-image signs keyless, with Rekor, and attests the manifest by default', () => {
+  assert.deepEqual(readCosignSpec(inputs({ 'cosign-image': ' ghcr.io/o/a:1 ' }), 'soft-key'), {
     image: 'ghcr.io/o/a:1',
+    signer: 'keyless',
     sign: true,
     attestations: [],
-    tlogUpload: false,
+    tlogUpload: true,
   });
 });
 
-test('cosign-image needs the notary signer', () => {
+test('the notary signer stays off Rekor by default', () => {
+  const spec = readCosignSpec(
+    inputs({ 'cosign-image': 'i', 'cosign-signer': 'Notary' }),
+    'vcomp-notary'
+  );
+  assert.equal(spec.signer, 'notary');
+  assert.equal(spec.tlogUpload, false);
+});
+
+test('the notary signer needs signer: vcomp-notary', () => {
   assert.throws(
-    () => readCosignSpec(inputs({ 'cosign-image': 'ghcr.io/o/a:1' }), 'soft-key'),
+    () => readCosignSpec(inputs({ 'cosign-image': 'i', 'cosign-signer': 'notary' }), 'soft-key'),
     /signer: vcomp-notary/
+  );
+});
+
+test('cosign-signer accepts only keyless or notary', () => {
+  assert.throws(
+    () => readCosignSpec(inputs({ 'cosign-image': 'i', 'cosign-signer': 'key' }), 'vcomp-notary'),
+    /keyless or notary/
+  );
+});
+
+test('keyless refuses cosign-tlog-upload: false', () => {
+  assert.throws(
+    () => readCosignSpec(inputs({ 'cosign-image': 'i', 'cosign-tlog-upload': 'false' }), 'x'),
+    /always uploads to Rekor/
   );
 });
 
@@ -54,7 +78,10 @@ test('cosign-sign accepts only true or false', () => {
 
 test('cosign-tlog-upload accepts only true or false', () => {
   const spec = (tlog) =>
-    readCosignSpec(inputs({ 'cosign-image': 'i', 'cosign-tlog-upload': tlog }), 'vcomp-notary');
+    readCosignSpec(
+      inputs({ 'cosign-image': 'i', 'cosign-signer': 'notary', 'cosign-tlog-upload': tlog }),
+      'vcomp-notary'
+    );
   assert.equal(spec('TRUE').tlogUpload, true);
   assert.throws(() => spec('yes'), /true or false/);
 });

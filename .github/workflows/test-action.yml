@@ -570,20 +570,23 @@ jobs:
               "$RUNNER_TEMP/verifier/node_modules/@eqtylab/integrity-js" "$result" tee
           done
 
-  # Signs and attests a throwaway image with the real notary key, so it needs a
-  # VBuild runner and a GHCR package this repository can write.
+  # Signs and attests a throwaway image keyless and with the real notary key,
+  # so it needs a VBuild runner and a GHCR package this repository can write.
   tee-cosign:
     needs: build-runtime
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.tee_runner || 'vbuild-staging' }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        signer: [keyless, notary]
     permissions:
       contents: read
       packages: write
+      id-token: write
     env:
-      IMAGE: ghcr.io/${{ github.repository_owner }}/vbuild-action-test:cosign-${{ github.run_id }}-${{ github.run_attempt }}
-    outputs:
-      image: ${{ env.IMAGE }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/vbuild-action-test:cosign-${{ matrix.signer }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/test-runtime
@@ -599,8 +602,9 @@ jobs:
         with:
           output: cosign-output
           signer: vcomp-notary
-          artifact-name: test-tee-cosign
+          artifact-name: test-tee-cosign-${{ matrix.signer }}
           cosign-image: ${{ env.IMAGE }}
+          cosign-signer: ${{ matrix.signer }}
           cosign-attestations: |
             https://eqtylab.io/vbuild-action/test/v1=cosign-output/report.json
       - name: Build and push the image
@@ -616,17 +620,24 @@ jobs:
     needs: tee-cosign
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        signer: [keyless, notary]
     permissions:
       contents: read
       packages: read
     env:
-      IMAGE: ${{ needs.tee-cosign.outputs.image }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/vbuild-action-test:cosign-${{ matrix.signer }}-${{ github.run_id }}-${{ github.run_attempt }}
       MANIFEST_TYPE: https://eqtylab.io/vbuild/manifest/v1
+      # The certificate identity GitHub gives this workflow run.
+      IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/test-action.yml@${{ github.ref }}
+      ISSUER: https://token.actions.githubusercontent.com
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: test-tee-cosign-tee-cosign
+          name: test-tee-cosign-${{ matrix.signer }}-tee-cosign
           path: manifest
       - name: Install cosign
         env:
@@ -637,7 +648,25 @@ jobs:
           echo "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa  $RUNNER_TEMP/cosign" | sha256sum -c -
           sudo install -m 0755 "$RUNNER_TEMP/cosign" /usr/local/bin/cosign
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Verify keyless against this workflow's identity, and not another's
+        if: matrix.signer == 'keyless'
+        run: |
+          id=(--certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER")
+          cosign verify "${id[@]}" "$IMAGE" > /dev/null
+          cosign verify-attestation "${id[@]}" --type "$MANIFEST_TYPE" "$IMAGE" \
+            | jq -s '.[0].payload | @base64d | fromjson | .predicate' > attested.json
+          jq -S . manifest/vbuild-manifest.json > expected.json
+          jq -S . attested.json | diff -q expected.json - && echo "attested manifest matches the artifact"
+          cosign verify-attestation "${id[@]}" --type https://eqtylab.io/vbuild-action/test/v1 \
+            "$IMAGE" > /dev/null
+
+          if cosign verify --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/other.yml@${{ github.ref }}" \
+            --certificate-oidc-issuer "$ISSUER" "$IMAGE" > /dev/null 2>&1; then
+            echo "::error::the image verified for another workflow's identity"
+            exit 1
+          fi
       - name: Verify with the key named in the manifest, and not with another
+        if: matrix.signer == 'notary'
         run: |
           computation=$(jq -c '[.statements[] | select(.["@type"] == "ComputationRegistration")] | .[0]' \
             manifest/vbuild-manifest.json)

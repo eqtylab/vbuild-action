@@ -82,8 +82,9 @@ verifies and registers an independently issued VC.
 Credential contexts must be supported by the Integrity verifier's bundled
 contexts; arbitrary external context documents are not fetched for attachment.
 
-The main step exposes `steps.vbuild.outputs.input-cid` and
-`steps.vbuild.outputs.vbuild-cli`. `VBUILD_INPUT_CID` and `VBUILD_SESSION` are also
+The main step exposes `steps.vbuild.outputs.input-cid`,
+`steps.vbuild.outputs.parent-output-cids` (comma-separated, empty without
+`parent-jobs`) and `steps.vbuild.outputs.vbuild-cli`. `VBUILD_INPUT_CID` and `VBUILD_SESSION` are also
 available to later steps. Use the explicit wrapper output if a job initializes
 more than one VBuild session, since `PATH` and environment variables refer to the
 most recently initialized session. The wrapper honors the action's `sudo` input. It exposes only `input add`,
@@ -120,9 +121,11 @@ scanner results.
 | `slsa-provenance` | Create a SLSA provenance DSSE attestation (default: `false`)    | No       |
 | `sigstore`      | Sign/register a Sigstore bundle for the SLSA DSSE (default: `false`; requires `slsa-provenance: true`) | No       |
 | `embedded-output-blobs` | Optional comma/newline-separated list of output filenames to store and embed in the manifest | No       |
-| `cosign-image` | Registry image to sign and attest with cosign when the job ends (see [Cosign attestations](#cosign-attestations)). Needs `signer: vcomp-notary` | No |
+| `cosign-image` | Registry image to sign and attest with cosign when the job ends (see [Cosign attestations](#cosign-attestations)) | No |
+| `cosign-signer` | `keyless` (default): a Sigstore certificate for the job's GitHub identity, needs `id-token: write`. `notary`: this job's notary key, needs `signer: vcomp-notary` | No |
 | `cosign-sign` | Sign `cosign-image` itself as well as attest to it (default: `true`); set `false` when the job didn't build the image | No |
 | `cosign-attestations` | More files to attest to `cosign-image`, one `<predicate type>=<file>` per line, read when the job ends | No |
+| `cosign-tlog-upload` | With `cosign-signer: notary`, also upload to the public Rekor log (default: `false`). Keyless always uploads | No |
 | `link-service-url` | Link service that signs short viewer links (default: the `VBUILD_LINK_SERVICE_URL` VBuild runners set; `off` always embeds the manifest in the link). Needs `id-token: write` | No       |
 
 Example:
@@ -172,15 +175,26 @@ job takes this job's output node as its input.
 ### Cosign attestations
 
 `cosign-image` has cosign sign the image and attach the job's manifest to it as
-an attestation, after the manifest is finished at the end of the job. cosign
-signs through the notary on the runner, with this job's key (the one that signed
-the manifest's computation). Nothing else needs a key or an OIDC token, and the image can be
-pushed by any later step of the job.
+an attestation, after the manifest is finished at the end of the job. The image
+can be pushed by any later step of the job. `cosign-signer` picks the key:
+
+- `keyless` (default): cosign gets a short-lived Sigstore certificate for the
+  job's GitHub OIDC identity, which names the repository, workflow file and ref.
+  The job needs `permissions: id-token: write`. Each signature goes to the
+  public Rekor transparency log (with the certificate, so the repository and
+  workflow names are public): the certificate expires minutes after it is
+  issued, and the Rekor entry is what shows it was valid at signing time.
+- `notary`: cosign signs through the notary on the runner with this job's key
+  (the one that signed the manifest's computation). Needs `signer: vcomp-notary`.
+  Nothing goes to Rekor unless `cosign-tlog-upload: true`, which would publish
+  each signed image digest and job key. This key identifies the runner the job
+  ran on, not the repository.
 
 ```yaml
 permissions:
   contents: read
   packages: write
+  id-token: write
 steps:
   - run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
     env: { TOKEN: "${{ secrets.GITHUB_TOKEN }}", ACTOR: "${{ github.actor }}" }
@@ -207,15 +221,25 @@ steps:
 - `cosign-attestations` attaches more files to the same image, for example scan
   results, one `<predicate type>=<file>` per line. A file that doesn't exist when
   the job ends is skipped with a warning.
-- Nothing goes to the public Rekor transparency log unless
-  `cosign-tlog-upload: true`, which would publish each signed image digest and job key.
-  Verify with `--insecure-ignore-tlog=true`, as below.
 - If signing or attesting fails, the step fails after the manifest is uploaded.
 
-To verify, take the key from the manifest: it is the `registeredBy` DID of the
-job's `ComputationRegistration` statement, a P-256 `did:key`.
-[`scripts/did-key-pem.mjs`](scripts/did-key-pem.mjs) turns it into a PEM file
-for `cosign verify --key`:
+To verify a keyless signature, name the workflow that must have signed it:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github.com/org/app/\.github/workflows/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/org/app@sha256:...
+cosign verify-attestation --type https://eqtylab.io/vbuild/manifest/v1 \
+  --certificate-identity-regexp '^https://github.com/org/app/\.github/workflows/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/org/app@sha256:...
+```
+
+To verify a notary signature, take the key from the manifest: it is the
+`registeredBy` DID of the job's `ComputationRegistration` statement, a P-256
+`did:key`. [`scripts/did-key-pem.mjs`](scripts/did-key-pem.mjs) turns it into a
+PEM file for `cosign verify --key`:
 
 ```bash
 did=$(jq -r '[.statements[] | select(."@type" == "ComputationRegistration")][0].registeredBy' vbuild-manifest.json)
@@ -225,8 +249,9 @@ cosign verify-attestation --insecure-ignore-tlog=true --key job.pem --type https
 ```
 
 Each job has its own key, so this shows that the job that wrote the manifest
-signed the image. It is only as trustworthy as the manifest: check the manifest
-itself (its proofs and TEE evidence) with the VBuild viewer or verifier.
+signed the image. Either way, a signature is only as trustworthy as the
+manifest: check the manifest itself (its proofs and TEE evidence) with the
+VBuild viewer or verifier.
 
 ### `signer` value options
 
@@ -360,7 +385,7 @@ permissions:
   id-token: write
 ```
 
-With `cosign-image` on GHCR, add `packages: write`.
+With `cosign-image` on GHCR, add `packages: write`; keyless cosign signing (the default) also needs `id-token: write`.
 
 Setting `permissions` replaces the defaults, so keep `contents: read` (or whatever
 else the job needs): without it, `actions/checkout` fails on private repositories.

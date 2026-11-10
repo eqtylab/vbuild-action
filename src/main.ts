@@ -19,6 +19,7 @@ import {
   waitForNotaryReady,
 } from './common';
 import { readCosignSpec } from './cosign';
+import { newestArtifact } from './sharedManifest';
 
 /**
  * Download the manifest artifact published by each parent job in this run.
@@ -36,14 +37,11 @@ async function downloadParentManifests(
     const name = jobArtifactName(artifactName, job);
     core.info(`Downloading manifest artifact ${name} from parent job ${job}...`);
 
-    let parentArtifact: artifact.Artifact;
-    try {
-      ({ artifact: parentArtifact } = await artifactClient.getArtifact(name));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+    const parentArtifact = await newestArtifact(artifactClient, name);
+    if (!parentArtifact) {
       throw new Error(
         `Could not find manifest artifact ${name} for parent job ${job}. Ensure ${job} is listed in ` +
-          `this job's \`needs:\`, runs vbuild-action, and uses the same \`artifact-name\`. (${msg})`
+          `this job's \`needs:\`, runs vbuild-action, and uses the same \`artifact-name\`.`
       );
     }
 
@@ -212,6 +210,7 @@ async function run(): Promise<void> {
     saveTempDirs();
     core.setOutput('input-cid', inputCid);
     core.exportVariable('VBUILD_INPUT_CID', inputCid);
+    core.setOutput('parent-output-cids', parentOutputCids.join(','));
     core.saveState('inputCid', inputCid);
     core.saveState('signer', signer);
     core.saveState('parentOutputCids', JSON.stringify(parentOutputCids));

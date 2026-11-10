@@ -16,6 +16,29 @@ record's original timezone; they are not verified GitHub publication dates.
 
 ## [Unreleased]
 
+### Added
+
+- `parent-output-cids` output: the comma-separated CIDs of the parent jobs'
+  outputs that this job's computation takes as inputs. A chained step can
+  recognize an artifact a parent already registered instead of describing it
+  again.
+
+### Changed
+
+- `cosign-image` now signs keyless by default: a Sigstore certificate for the
+  job's GitHub identity, uploaded to Rekor, so the signature names the
+  repository and workflow. The job needs `permissions: id-token: write`.
+  Set `cosign-signer: notary` for the previous behavior (the job's notary key,
+  no Rekor upload unless `cosign-tlog-upload: true`).
+
+### Fixed
+
+- Rerunning a failed job no longer leaves its failed attempt in the run. Children
+  chain onto the rerun's output, and the run-wide manifest drops the failed
+  attempt's records. Before, both attempts appeared, and a child could chain onto
+  the failed one, because the newest artifact was picked by ID, which doesn't
+  follow upload order.
+
 ## [0.17.0] - 2026-11-04
 
 ### Added

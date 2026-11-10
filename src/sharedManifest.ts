@@ -23,6 +23,56 @@ export function containsManifest(actual: ManifestEnvelope, required: ManifestEnv
   );
 }
 
+// Newest first. Artifact IDs don't follow upload order across run attempts, so
+// compare creation times and use the ID only when a time is missing.
+function newestFirst(a: artifact.Artifact, b: artifact.Artifact): number {
+  const byTime = (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0);
+  return byTime || b.id - a.id;
+}
+
+/**
+ * The newest artifact named `name` in this run. A rerun job uploads its
+ * per-job artifact again under the same name, and the copy from the failed
+ * attempt stays listed beside it.
+ */
+export async function newestArtifact(
+  client: artifact.ArtifactClient,
+  name: string
+): Promise<artifact.Artifact | undefined> {
+  const { artifacts } = await client.listArtifacts();
+  return artifacts.filter((a) => a.name === name).sort(newestFirst)[0];
+}
+
+/**
+ * Remove from `merged` the records that only a superseded attempt's manifest
+ * has. Records that a current manifest also has, such as a parent job's
+ * statements imported by both attempts, stay.
+ */
+export function dropSuperseded(
+  merged: ManifestEnvelope,
+  superseded: ManifestEnvelope[],
+  current: ManifestEnvelope[]
+): ManifestEnvelope {
+  const result: ManifestEnvelope = { ...merged };
+  for (const section of ['statements', 'contexts', 'blobs'] as const) {
+    const kept = { ...merged[section] };
+    for (const old of superseded) {
+      for (const key of Object.keys(old[section] ?? {})) {
+        if (!current.some((manifest) => key in (manifest[section] ?? {}))) delete kept[key];
+      }
+    }
+    result[section] = kept;
+  }
+  if (merged.anchors) {
+    const has = (list: ManifestEnvelope[], anchor: unknown) =>
+      list.some((manifest) => (manifest.anchors ?? []).some((a) => isDeepStrictEqual(a, anchor)));
+    result.anchors = merged.anchors.filter(
+      (anchor) => has(current, anchor) || !has(superseded, anchor)
+    );
+  }
+  return result;
+}
+
 // Every artifact named `name` in this run, newest first. Concurrent uploads can leave more than one
 // artifact with the same name.
 async function listCopies(
@@ -30,7 +80,7 @@ async function listCopies(
   name: string
 ): Promise<artifact.Artifact[]> {
   const { artifacts } = await client.listArtifacts();
-  return artifacts.filter((a) => a.name === name).sort((a, b) => b.id - a.id);
+  return artifacts.filter((a) => a.name === name).sort(newestFirst);
 }
 
 const sameIds = (a: artifact.Artifact[], b: artifact.Artifact[]) =>
@@ -119,8 +169,19 @@ export async function publishSharedManifest(
 
     // Per-job artifacts are immutable and are uploaded before shared publication.
     // Recover peer records even if a racing writer deleted their shared copy.
+    // A rerun job leaves its failed attempt's artifact under the same name;
+    // only the newest copy of each name is merged.
     const { artifacts } = await client.listArtifacts();
-    for (const job of artifacts.filter((item) => isJobArtifactName(item.name, name))) {
+    const jobArtifacts = artifacts
+      .filter((item) => isJobArtifactName(item.name, name))
+      .sort(newestFirst);
+    const seenNames = new Set<string>();
+    const supersededIds = new Set<number>();
+    for (const job of jobArtifacts) {
+      if (seenNames.has(job.name)) supersededIds.add(job.id);
+      seenNames.add(job.name);
+    }
+    for (const job of jobArtifacts) {
       if (!jobManifests.has(job.id)) {
         const jobDir = path.join(workRoot, `job-${job.id}`);
         let jobManifest: string | null;
@@ -141,7 +202,7 @@ export async function publishSharedManifest(
         jobManifests.set(job.id, scope === name ? jobManifest : null);
       }
       const jobManifest = jobManifests.get(job.id);
-      if (jobManifest) await merge(jobManifest, `job-${job.id}`);
+      if (jobManifest && !supersededIds.has(job.id)) await merge(jobManifest, `job-${job.id}`);
     }
     let copyGone = false;
     for (const copy of copies) {
@@ -163,6 +224,25 @@ export async function publishSharedManifest(
       core.info(`Shared manifest ${name} changed while downloading; retrying.`);
       await pause(1000, 5000);
       continue;
+    }
+
+    // The shared copies still hold what a failed attempt published; drop it.
+    const readManifest = (file: string): ManifestEnvelope =>
+      JSON.parse(fs.readFileSync(file, 'utf8'));
+    const manifestsOf = (ids: number[]) =>
+      ids.flatMap((id) => {
+        const file = jobManifests.get(id);
+        return file ? [readManifest(file)] : [];
+      });
+    const superseded = manifestsOf([...supersededIds]);
+    if (superseded.length > 0) {
+      const current = [
+        readManifest(ownManifest),
+        ...manifestsOf(jobArtifacts.filter((job) => !supersededIds.has(job.id)).map((j) => j.id)),
+      ];
+      const pruned = dropSuperseded(readManifest(merged), superseded, current);
+      fs.writeFileSync(merged, JSON.stringify(pruned));
+      fs.writeFileSync(accumulated, JSON.stringify(pruned));
     }
 
     const files = [merged];

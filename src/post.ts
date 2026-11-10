@@ -87,6 +87,16 @@ async function fetchIdentityTokenWithRetry(): Promise<string> {
   );
 }
 
+// A token for keyless cosign signing; the job needs `permissions: id-token: write`.
+async function keylessIdToken(): Promise<string> {
+  if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL) {
+    throw new Error(
+      '`cosign-signer: keyless` needs a GitHub OIDC token: grant the job `permissions: id-token: write`.'
+    );
+  }
+  return fetchIdentityTokenWithRetry();
+}
+
 const REKOR_URL = 'https://rekor.sigstore.dev';
 
 // sigstore-js v4 hardcodes `fetchOnConflict: false`, so when its own HTTP retry
@@ -740,6 +750,7 @@ async function run(): Promise<void> {
         tempDirs.push(cosignDir);
         await cosignAttest(await installCosign(cosignDir), cosignSpec, manifestFile, {
           imageId: builtImageId,
+          idToken: cosignSpec.signer === 'keyless' ? keylessIdToken : undefined,
         });
       } catch (err) {
         cosignError =
